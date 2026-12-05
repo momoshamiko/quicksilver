@@ -32,7 +32,8 @@ import dev.mcms.shaders.pack.PackModel;
  * language's guarantee). The expression parameters are the ones {@link FrameUniforms#fill} writes from the same
  * frame's uniform block, and the expression clock ({@code smooth}'s delta, {@code print}'s seconds) is the frame
  * uniform's clock: a {@code mcms.shaders.holdClock} hold holds {@code print}'s seconds while {@code smooth}'s delta
- * keeps the real frame time.
+ * keeps the real frame time. An expression that reads {@code frameCounter} sees the held number under
+ * {@code mcms.shaders.holdFrameCounter}, as the block's member does ({@link FrameUniforms#fill}).
  */
 public final class CustomUniforms {
 	/** The custom block's name. */

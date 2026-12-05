@@ -450,7 +450,7 @@ class PhaseGroupSplitGpuTest {
 	/** A pack program's variant of group {@code group}: its states (with and without depth) and its depth binding. */
 	private static GbufferPlans.PackVariant pack(String program, int group, long pso, long psoNoDepth,
 			GbufferPlans.DepthBinding depth, int primitive) {
-		return new GbufferPlans.Pack(pso, psoNoDepth, depth, depth, false, false, primitive, program, 0, 0.1f, null,
+		return new GbufferPlans.Pack(pso, psoNoDepth, depth, depth, false, false, primitive, program, 0, 0.1f, true, null,
 			List.of(), List.of(), List.of(), -1, -1, PrologueFacts.NONE, false, group);
 	}
 

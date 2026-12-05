@@ -11,7 +11,8 @@
  * -Dmcms.metal.passLoadTest (don't-care instead of load for chosen passes). 2026-11-17 (E9): a pass the shaderpack runtime
  * redirects keeps the game's main target's deferred clears (createRenderPass). 2026-11-17 (E9, ADR 0008): a redirected main-target
  * pass's area and scissor scale to the redirect's render size (Redirect.scalesFromOwn), and a replacement depth can take the pass's
- * own depth load action and clear value (Redirect.INHERIT_CLEAR).
+ * own depth load action and clear value (Redirect.INHERIT_CLEAR). 2026-12-04: render passes whose RenderArea is smaller than the
+ * target clear only that sub-rectangle (mc_clear_rect for colour, mc_r_depth_clear in place for depth).
  */
 package dev.mcms.metal;
 
@@ -413,23 +414,56 @@ final class MetalEncoder implements CommandEncoderBackend {
 			FrameLog.tickPass(descriptor.label().get() + " -> " + target + " area " + descriptor.renderArea(), v0 == null ? 0 : (long) v0.getWidth(0) * v0.getHeight(0));
 		}
 		int width = 0, height = 0;
+		for (var attachment : colors) {
+			if (attachment != null) {
+				MetalTexture.View view = (MetalTexture.View) attachment.textureView();
+				width = view.getWidth(0);
+				height = view.getHeight(0);
+				break;
+			}
+		}
+		if (width == 0 && height == 0 && depth != null) {
+			MetalTexture.View view = (MetalTexture.View) depth.textureView();
+			width = view.getWidth(0);
+			height = view.getHeight(0);
+		}
+		var area = descriptor.renderArea();
+		// Metal's loadAction clears whole attachments; when RenderArea is smaller than the target, flush any deferred whole-texture clears
+		// first, clear explicit colour sub-rects via mc_clear_rect before opening the pass, and clear explicit depth in place inside the
+		// open encoder so consecutive sub-rect passes without colour clears stay merged. Redirected passes (redirect != null) still use
+		// whole-attachment clears (their targets are full-screen shaderpack buffers; scaled redirected partial clears are not implemented).
+		boolean partialArea = redirect == null && isPartialRenderArea(area.x(), area.y(), area.width(), area.height(), width, height);
+		if (partialArea) {
+			for (var attachment : colors) {
+				if (attachment != null) this.flushClear(((MetalTexture.View) attachment.textureView()).metalTexture());
+			}
+			if (depth != null) this.flushClear(((MetalTexture.View) depth.textureView()).metalTexture());
+		}
 		long depthHandle = 0;
+		boolean partialDepthClear = false;
+		double partialDepthValue = 0;
 		try (MemoryStack stack = MemoryStack.stackPush()) {
 			long colorHandles = stack.nmalloc(8, Math.max(1, colors.size()) * 8);
 			long clears = stack.ncalloc(4, Math.max(1, colors.size()) * 5, 4);
-			boolean loadTest = PASS_LOAD_TEST != null && descriptor.label().get().contains(PASS_LOAD_TEST);
+			boolean loadTest = !partialArea && PASS_LOAD_TEST != null && descriptor.label().get().contains(PASS_LOAD_TEST);
 			for (int i = 0; i < colors.size(); i++) {
 				var attachment = colors.get(i);
 				long handle = 0;
 				if (attachment != null) {
 					MetalTexture.View view = (MetalTexture.View) attachment.textureView();
 					handle = view.handle;
-					width = view.getWidth(0);
-					height = view.getHeight(0);
-					Vector4fc clear = attachment.clearValue().orElse(view.baseMipLevel() == 0 ? view.metalTexture().pendingColorClear : null);
-					view.metalTexture().pendingColorClear = null;
-					if (clear != null) putClear(clears + i * 20L, clear);
-					else if (loadTest) MemoryUtil.memPutFloat(clears + i * 20L, 2);  // (-Dmcms.metal.passLoadTest: don't care, not load)
+					if (partialArea) {
+						Optional<Vector4fc> explicit = attachment.clearValue();
+						if (explicit.isPresent()) {
+							Vector4fc c = explicit.get();
+							Native.clearRect(this.enc, handle, 0, c.x(), c.y(), c.z(), c.w(), -1f, area.x(), area.y(), area.width(), area.height(), 0);
+						}
+					} else {
+						Vector4fc clear = attachment.clearValue().orElse(view.baseMipLevel() == 0 ? view.metalTexture().pendingColorClear : null);
+						view.metalTexture().pendingColorClear = null;
+						if (clear != null) putClear(clears + i * 20L, clear);
+						else if (loadTest) MemoryUtil.memPutFloat(clears + i * 20L, 2);  // (-Dmcms.metal.passLoadTest: don't care, not load)
+					}
 				}
 				MemoryUtil.memPutAddress(colorHandles + i * 8L, handle);
 			}
@@ -439,14 +473,17 @@ final class MetalEncoder implements CommandEncoderBackend {
 				MetalTexture.View view = (MetalTexture.View) depth.textureView();
 				MetalTexture texture = view.metalTexture();
 				depthHandle = view.handle;
-				if (colors.isEmpty()) {
-					width = view.getWidth(0);
-					height = view.getHeight(0);
-				}
 				OptionalDouble explicit = depth.clearValue();
-				clearDepth = explicit.isPresent() || !Double.isNaN(texture.pendingDepthClear);
-				depthValue = clearDepth ? explicit.orElse(texture.pendingDepthClear) : 0; // not NaN in a Load pass's descriptor (Metal API validation)
-				texture.pendingDepthClear = Double.NaN;
+				if (partialArea) {
+					if (explicit.isPresent()) {
+						partialDepthClear = true;
+						partialDepthValue = explicit.getAsDouble();
+					}
+				} else {
+					clearDepth = explicit.isPresent() || !Double.isNaN(texture.pendingDepthClear);
+					depthValue = clearDepth ? explicit.orElse(texture.pendingDepthClear) : 0; // not NaN in a Load pass's descriptor (Metal API validation)
+					texture.pendingDepthClear = Double.NaN;
+				}
 			}
 			this.forgetSettledClears();
 			int colorCount = colors.size();
@@ -474,6 +511,9 @@ final class MetalEncoder implements CommandEncoderBackend {
 			int raw = Native.renderBegin(this.enc, colorCount, colorHandles, clears, depthHandle, clearDepth ? 1 : 0, (float) depthValue, width, height);
 			int continued = raw & RENDER_MODE;
 			traceBegin("pass", raw, colorCount, colorHandles, clears, depthHandle, clearDepth);
+			if (partialDepthClear) {
+				Native.clearDepthRect(this.enc, (float) partialDepthValue, area.x(), area.y(), area.width(), area.height());
+			}
 			this.passLazy = lazy && colorCount <= this.passColors.length;
 			if (this.passLazy) {
 				for (int i = 0; i < colorCount; i++) this.passColors[i] = MemoryUtil.memGetAddress(colorHandles + i * 8L);
@@ -495,15 +535,19 @@ final class MetalEncoder implements CommandEncoderBackend {
 				StringBuilder targets = new StringBuilder();
 				for (int i = 0; i < colors.size(); i++) {
 					var c = colors.get(i);
-					targets.append(c == null ? "-" : c.textureView().texture().getLabel() + (MemoryUtil.memGetFloat(clears + i * 20L) != 0 ? "(clear)" : "")).append(' ');
+					boolean cleared = c != null && (MemoryUtil.memGetFloat(clears + i * 20L) != 0 || (partialArea && c.clearValue().isPresent()));
+					targets.append(c == null ? "-" : c.textureView().texture().getLabel() + (cleared ? "(clear)" : "")).append(' ');
 				}
-				if (depth != null) targets.append("depth=").append(depth.textureView().texture().getLabel()).append(clearDepth ? "(clear)" : "");
-				String how = switch (continued) { case 1 -> "pass (merged)"; case 2 -> "pass (merged, depth cleared in place)"; default -> "pass #" + this.encoderIndex; };
+				if (depth != null) targets.append("depth=").append(depth.textureView().texture().getLabel()).append(clearDepth || partialDepthClear ? "(clear)" : "");
+				String how = switch (continued) {
+					case 1 -> partialDepthClear ? "pass (merged, depth cleared in area)" : "pass (merged)";
+					case 2 -> "pass (merged, depth cleared in place)";
+					default -> "pass #" + this.encoderIndex;
+				};
 				this.trace(how, "'" + descriptor.label().get() + "'", targets, width + "x" + height);
 			}
 			if (continued == 0) this.encoderIndex++;
 		}
-		var area = descriptor.renderArea();
 		if (redirect != null) {
 			// The redirect's targets may be smaller than the pass's own (ADR 0008's render scale): a main-target pass's area and
 			// every scissor rect the game sets scale from the pass's own attachment size to the redirect's (at one size the
@@ -526,6 +570,12 @@ final class MetalEncoder implements CommandEncoderBackend {
 		this.currentPass = new MetalRenderPass(this, depth != null, area.x(), area.y(), area.width(), area.height(),
 			keptDelegate, depthHandle, width, height, 1f, 1f);
 		return this.currentPass;
+	}
+
+	/** True when {@code (ax, ay, aw, ah)} does not cover the whole {@code width x height} attachment. */
+	static boolean isPartialRenderArea(int ax, int ay, int aw, int ah, int width, int height) {
+		if (width <= 0 || height <= 0) return false;
+		return ax > 0 || ay > 0 || (long) ax + aw < width || (long) ay + ah < height;
 	}
 
 	/** The factor from a pass's own attachment size to its redirect's; 1 when the own size is unknown (0). */

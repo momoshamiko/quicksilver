@@ -2,6 +2,7 @@
 package dev.mcms.metal.mixin;
 
 import dev.mcms.shaders.runtime.Engine;
+import dev.mcms.shaders.runtime.terrain.ShadowSectionGraphVersion;
 import dev.mcms.shaders.runtime.terrain.ShadowTerrain;
 import dev.mcms.shaders.runtime.terrain.SodiumInitialBuildPort;
 import net.caffeinemc.mods.sodium.client.render.SodiumWorldRenderer;
@@ -10,6 +11,7 @@ import net.caffeinemc.mods.sodium.client.render.viewport.CameraTransform;
 import net.caffeinemc.mods.sodium.client.render.viewport.Viewport;
 import net.caffeinemc.mods.sodium.client.util.FogParameters;
 import net.minecraft.client.Camera;
+import net.minecraft.client.multiplayer.ClientLevel;
 import org.joml.Matrix4f;
 import org.spongepowered.asm.mixin.Mixin;
 import org.spongepowered.asm.mixin.injection.At;
@@ -63,9 +65,17 @@ abstract class SodiumEngineShadowTerrainMixin {
 				this.mcmsMetal$initialBuilds = new SodiumInitialBuildPort(manager, sections);
 			}
 			CameraTransform at = viewport.getTransform();
+			// The level's vertical section bounds (ADR 0011): the occlusion grid is clipped to them. 1 and 0 (an empty range)
+			// with no level, which turns the grid off cleanly.
+			ClientLevel level = sections.mcmsMetal$level();
+			int minSectionY = level != null ? level.getMinSectionY() : 1;
+			int maxSectionY = level != null ? level.getMaxSectionY() : 0;
+			// The section graph's handle (ADR 0011 Revision 3): the occlusion cache registers its grid as the handle's box and
+			// keys on the in-box count the registration returns.
+			ShadowSectionGraphVersion graph = (ShadowSectionGraphVersion) (Object) manager;
 			ShadowTerrain.get().build(sections.mcmsMetal$renderableSectionTree(), manager.regions, sections.mcmsMetal$renderSections(),
 				sections.mcmsMetal$frame(), sections.mcmsMetal$renderDistance() * 16f, at.x, at.y, at.z, positionMatrix,
-				this.mcmsMetal$initialBuilds);
+				minSectionY, maxSectionY, graph, this.mcmsMetal$initialBuilds);
 		} catch (Throwable t) {
 			Engine.shadowListFailed("the shadow terrain list", t);
 		}

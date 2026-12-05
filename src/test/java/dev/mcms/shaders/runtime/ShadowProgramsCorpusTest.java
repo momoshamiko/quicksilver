@@ -102,8 +102,10 @@ class ShadowProgramsCorpusTest {
 						}
 						translated++;
 						String where = zip.getFileName() + " " + dimension.label() + " " + program.name();
+						// No game pipeline here: the request carries the test, as the switch's arm does (ADR 0010).
 						ProgramRequest request = ProgramRequests.shadow(ShadowTargets.clampWrites(program, targets.colorCount()),
-							model, custom, dimension.union().shadowFormats(), GEOMETRY, layout::attachmentOf, false, targets);
+							model, custom, dimension.union().shadowFormats(), GEOMETRY, layout::attachmentOf, false, true,
+							targets);
 						if (request == null) {
 							failures.add(where + ": no shadow request (no vertex or fragment stage)");
 							continue;

@@ -27,6 +27,7 @@ import dev.mcms.shaders.pack.PackModel;
 import dev.mcms.shaders.pack.ProgramDirectives;
 import dev.mcms.shaders.pack.ResolvedProgram;
 import dev.mcms.shaders.pack.ShaderProperties;
+import dev.mcms.shaders.pack.StageFile;
 import dev.mcms.shaders.runtime.DimensionSet;
 import dev.mcms.shaders.runtime.EngineSlots;
 import dev.mcms.shaders.runtime.ProgramRequests;
@@ -113,9 +114,14 @@ public final class GbufferPlans implements AutoCloseable {
 	 * @param mslSources   distinct MSL source texts translated (one Metal library each)
 	 * @param pipelines    distinct (program, phase, layout, topology) states built
 	 * @param psos         Metal pipeline states created (two per state: with and without depth)
+	 * @param lateBuilds   the gbuffers, hand and clouds states {@link #pipeline} and {@link #cloudsPipeline} had to build:
+	 *                     0 on a pre-built build whose cells named every one of them (ADR 0010's fact included), above
+	 *                     0 only when a cell missed one. Shadow states are built in the plan pass by design and are not
+	 *                     counted. A build that runs no pre-build ({@link #buildSequential}) counts every such state it
+	 *                     makes, since the plan pass makes them all
 	 */
 	public record Stats(int packVariants, int gameVariants, int translations, int mslSources, int pipelines, int psos,
-			long translateNanos, long libraryNanos, long psoNanos, long wallNanos, int threads) {
+			int lateBuilds, long translateNanos, long libraryNanos, long psoNanos, long wallNanos, int threads) {
 	}
 
 	/**
@@ -124,11 +130,18 @@ public final class GbufferPlans implements AutoCloseable {
 	 * the other dimensions' sets build with {@link Options#background}, which takes fewer workers at minimum priority so
 	 * the game keeps its cores. The worker count does the main work; the priority is a hint the operating system may ignore.
 	 *
-	 * @param threads   the pool's worker count (at least one)
-	 * @param priority  the workers' Java thread priority
-	 * @param cancelled read at each stop point (before each round, each translation and each Metal call); true ends the build
+	 * @param threads      the pool's worker count (at least one)
+	 * @param priority     the workers' Java thread priority
+	 * @param cancelled    read at each stop point (before each round, each translation and each Metal call); true ends the build
+	 * @param alphaTestAtZero the switch of ADR 0010 decision 6 ({@link #ALPHA_TEST_AT_ZERO}): true keeps a test in every
+	 *                     program that had one before the decision, at reference 0
 	 */
-	public record Options(int threads, int priority, BooleanSupplier cancelled) {
+	public record Options(int threads, int priority, BooleanSupplier cancelled, boolean alphaTestAtZero) {
+
+		/** The options at the static switch's value, the production path. */
+		public Options(int threads, int priority, BooleanSupplier cancelled) {
+			this(threads, priority, cancelled, ALPHA_TEST_AT_ZERO);
+		}
 
 		/** The frame's own set: all spare cores, normal priority. */
 		public static Options foreground(BooleanSupplier cancelled) {
@@ -138,6 +151,11 @@ public final class GbufferPlans implements AutoCloseable {
 		/** Another dimension's set: a quarter of the cores (at least one), minimum priority. */
 		public static Options background(BooleanSupplier cancelled) {
 			return new Options(Math.max(1, Runtime.getRuntime().availableProcessors() / 4), Thread.MIN_PRIORITY, cancelled);
+		}
+
+		/** The same sharing with the other arm of ADR 0010's switch (a switch-on against switch-off pair of one jar). */
+		public Options withAlphaTestAtZero(boolean atZero) {
+			return new Options(this.threads, this.priority, this.cancelled, atZero);
 		}
 	}
 
@@ -203,13 +221,22 @@ public final class GbufferPlans implements AutoCloseable {
 	 * (kelp). Particles and text are not measured on Iris.
 	 */
 	static float defaultAlphaTestRef(RenderPipeline game) {
+		Float cut = gameCut(game);
+		return cut != null ? cut : NO_ALPHA_TEST_REF;
+	}
+
+	/**
+	 * The game pipeline's own alpha cut, or null when its shader names none: its {@code ALPHA_CUTOUT}
+	 * ({@link #gameCutout}), else a fixed cut ({@link #FIXED_CUTOUTS}). The one source both the per-draw reference
+	 * ({@link #defaultAlphaTestRef}) and the rule ({@link #gameCuts}) read, so they cannot drift apart.
+	 */
+	static @Nullable Float gameCut(RenderPipeline game) {
 		Float cutout = gameCutout(game);
 		if (cutout != null) {
 			return cutout;
 		}
 		Identifier fragment = game.getShaders().get(ShaderType.FRAGMENT);
-		Float fixed = fragment != null ? FIXED_CUTOUTS.get(fragment.getPath()) : null;
-		return fixed != null ? fixed : NO_ALPHA_TEST_REF;
+		return fragment != null ? FIXED_CUTOUTS.get(fragment.getPath()) : null;
 	}
 
 	/** The game pipeline's own alpha cutout ({@code ALPHA_CUTOUT}), or null when it names none or one that is no number. */
@@ -223,6 +250,64 @@ public final class GbufferPlans implements AutoCloseable {
 		} catch (NumberFormatException e) {
 			return null;
 		}
+	}
+
+	/**
+	 * The switch of ADR 0010 (decision 6): {@code -Dmcms.shaders.alphaTestAtZero=true} keeps the behaviour before the
+	 * decision — the rule asks for the engine's alpha test on every compatibility-profile program that the pack did not
+	 * set {@code off}, with the reference 0 where nothing names a cut. Default off: only a draw on terrain the engine
+	 * plans itself ({@link #plannedTerrain}), with no directive and no cut, gets no test. Read once, so one jar gives
+	 * both arms of a pair.
+	 */
+	static final boolean ALPHA_TEST_AT_ZERO = Boolean.getBoolean("mcms.shaders.alphaTestAtZero");
+
+	/** Whether the game pipeline's own shader names an alpha cut: its {@code ALPHA_CUTOUT} or a fixed cut
+	 * ({@link #FIXED_CUTOUTS}). */
+	static boolean gameCuts(RenderPipeline game) {
+		return gameCut(game) != null;
+	}
+
+	/**
+	 * Whether the pipeline is terrain the engine plans itself (ADR 0010 decision 1's third condition): one of Sodium's
+	 * terrain pipelines (the chunk terrain, in the view and in the shadow pass) or one of Distant Horizons' two. The
+	 * measurement of Iris is on those alone; every other pipeline keeps the test it has today.
+	 */
+	static boolean plannedTerrain(RenderPipeline game) {
+		String name = game.getLocation().toString();
+		return isSodiumTerrain(name) || DistantPipelines.isPipeline(name);
+	}
+
+	/**
+	 * The rule of ADR 0010 (decisions 1 and 3) as one pure function: whether the rule asks for the engine's
+	 * compatibility alpha test on one draw. The emitter can still write none of it (a directive {@code ALWAYS}, an output
+	 * 0 that is no float vec4), so this is the ask, not the emitted text.
+	 *
+	 * <p>With the switch ({@code -Dmcms.shaders.alphaTestAtZero}) on, the answer is the one before the decision: a
+	 * compatibility-profile program that the pack did not set {@code off}. With it off, the test is left out of a draw
+	 * when all three hold (decision 1): the pack sets no directive for the program (its own or the serving program's —
+	 * {@link ShaderProperties#alphaTestOf}), the game pipeline's own shader names no cut ({@link #gameCuts}), and the
+	 * pipeline is terrain the engine plans itself ({@link #plannedTerrain}). Every other draw keeps the test it had
+	 * before the decision, at the reference 0 where nothing names a cut. A pack's {@code off} names no test. The answer
+	 * is never read from the reference's value: 0 is also the value of {@code off} and of a pack's own {@code GREATER 0}.
+	 *
+	 * @param configured     the pack's directive for the program (through {@code alphaTestOf}, so a fallback's counts), or
+	 *                       null when it sets none
+	 * @param gameCuts        whether the game pipeline's own shader names a cut ({@link #gameCuts})
+	 * @param plannedTerrain whether the pipeline is terrain the engine plans itself ({@link #plannedTerrain})
+	 * @param compatibility  whether the program is a compatibility-profile program (its stages write
+	 *                       {@code gl_FragColor} or {@code gl_FragData})
+	 * @param atZero         the switch's value: true keeps a test in every program that had one before the decision, at
+	 *                       reference 0
+	 */
+	static boolean hasAlphaTest(ShaderProperties.@Nullable AlphaTest configured, boolean gameCuts, boolean plannedTerrain,
+			boolean compatibility, boolean atZero) {
+		if (!compatibility) {
+			return false;
+		}
+		if (configured != null && configured.off()) {
+			return false;
+		}
+		return atZero || configured != null || gameCuts || !plannedTerrain;
 	}
 
 	/**
@@ -350,6 +435,14 @@ public final class GbufferPlans implements AutoCloseable {
 		/** The pack's alpha-test reference for the program (the documented default 0.1). */
 		float alphaTestRef();
 
+		/**
+		 * Whether the rule (ADR 0010) asks for the engine's compatibility alpha test on this draw. The reference is 0
+		 * when it asks for none; this fact is the variant's, not the reference's value. The ask is not always the text:
+		 * a directive {@code ALWAYS}, or an output 0 that is no float vec4, makes the emitter write none while the fact
+		 * stays true.
+		 */
+		boolean alphaTest();
+
 		/** The translation's reflection: the slots the program's blocks, samplers and images read. */
 		ProgramTranslation.Reflection reflection();
 
@@ -440,9 +533,11 @@ public final class GbufferPlans implements AutoCloseable {
 		}
 	}
 
-	/** The pack-program variant record. */
+	/** The pack-program variant record: {@code alphaTest} is whether the rule asks for the test (see
+	 * {@link PackVariant#alphaTest}), {@code alphaTestRef} its per-draw reference. */
 	record Pack(long pso, long psoNoDepth, DepthBinding engineDepth, DepthBinding reversedDepth, boolean cull, boolean wireframe,
-			int primitive, String program, int renderStage, float alphaTestRef, ProgramTranslation.Reflection reflection,
+			int primitive, String program, int renderStage, float alphaTestRef, boolean alphaTest,
+			ProgramTranslation.Reflection reflection,
 			List<ProgramRequest.TextureBinding> textures, List<ProgramRequest.ImageBinding> images,
 			List<ProgramRequest.BufferBinding> buffers, int perVertexIdSlot, int overlaySlot, PrologueFacts prologue,
 			boolean clouds, int group)
@@ -512,9 +607,14 @@ public final class GbufferPlans implements AutoCloseable {
 			return perGroup != null && group < perGroup.length ? perGroup[group] : null;
 		}
 	}
-	/** Key of a pipeline state: the program, its phase, its vertex layout, its topology and the game pipeline's blend. */
+	/**
+	 * Key of a pipeline state: the program, its phase, its vertex layout, its topology, the game pipeline's blend and
+	 * whether the rule asks for the engine's alpha test on the draw (ADR 0010 decision 3). A program that cannot
+	 * differ between its draws — modern syntax, a pack {@code off}, a program that never gets the test — carries one
+	 * value under every pipeline and so keeps one state, never two equal ones.
+	 */
 	private record PipelineKey(String program, GbufferPhase phase, VertexFormat format, PrimitiveTopology topology,
-			@Nullable BlendFunction blend) {
+			@Nullable BlendFunction blend, boolean alphaTest) {
 	}
 
 	/** The game pipeline's blend function: its first colour target state's, null when that state does not blend. */
@@ -597,6 +697,10 @@ public final class GbufferPlans implements AutoCloseable {
 	private final int[][] mipReads;
 	/** The targets the built shadow programs can read at a level other than 0 ({@link #shadowMipReadTargets}). */
 	private final int[] shadowMipReads;
+	/** Whether a built shadow-stage program binds a custom image or a writable storage buffer (ADR 0011's occlusion gate). */
+	private final boolean shadowWritesSideEffects;
+	/** The built shadow-stage pipelines {@link #shadowWritesSideEffects} was computed from (a build must not pass vacuously). */
+	private final int shadowPipelineCount;
 	private final Map<Integer, String> colorFormats;
 	private final Map<String, Map<String, Plan>> plans;
 	private final List<Long> owned;
@@ -610,7 +714,8 @@ public final class GbufferPlans implements AutoCloseable {
 	private boolean closed;
 
 	private GbufferPlans(long ctx, PhaseLayout[][] layouts, int[][] targets, int[][] feedback, int[][] reads,
-			int[][] sampled, int[][] mipReads, int[] shadowMipReads, Map<Integer, String> colorFormats,
+			int[][] sampled, int[][] mipReads, int[] shadowMipReads, boolean shadowWritesSideEffects,
+			int shadowPipelineCount, Map<Integer, String> colorFormats,
 			Map<String, Map<String, Plan>> plans, List<Long> owned, List<CopyRef> copyRefs, boolean servesWorld,
 			PhaseLayout shadowLayout, Map<Integer, String> shadowFormats, @Nullable Stats stats,
 			List<Map<String, Integer>> programGroups) {
@@ -623,6 +728,8 @@ public final class GbufferPlans implements AutoCloseable {
 		this.sampled = sampled;
 		this.mipReads = mipReads;
 		this.shadowMipReads = shadowMipReads;
+		this.shadowWritesSideEffects = shadowWritesSideEffects;
+		this.shadowPipelineCount = shadowPipelineCount;
 		this.colorFormats = colorFormats;
 		this.plans = plans;
 		this.owned = owned;
@@ -779,7 +886,8 @@ public final class GbufferPlans implements AutoCloseable {
 			DistantPipelines.register();
 		}
 		Builder builder = new Builder(ctx, model, custom, colorFormats, dimension.union().mipmaps(),
-			dimension.union().shadowFormats(), runnable, copier, shadowTargets, options.cancelled());
+			dimension.union().shadowFormats(), runnable, copier, shadowTargets, options.cancelled(),
+			options.alphaTestAtZero());
 		try {
 			for (GbufferPhase phase : GbufferPhase.values()) {
 				builder.layout(phase);
@@ -994,6 +1102,29 @@ public final class GbufferPlans implements AutoCloseable {
 	}
 
 	/**
+	 * Whether a built shadow-stage program binds a custom image or a writable storage buffer (ADR 0011 rule 1). Such a pack
+	 * keeps every caster in the light's list, whatever its {@code shadow.culling}.
+	 */
+	public boolean shadowWritesSideEffects() {
+		return this.shadowWritesSideEffects;
+	}
+
+	/** How many built shadow-stage pipelines the side-effect gate read (tests; 0 means nothing was built to read). */
+	int shadowPipelineCount() {
+		return this.shadowPipelineCount;
+	}
+
+	/**
+	 * Whether one built shadow program's reflection binds a custom image or a writable storage buffer (ADR 0011 rule 1).
+	 * {@code buffers()} lists the pipeline's uniform blocks ({@code QsFrame}, {@code QsDraw}) too, so only a {@code storage}
+	 * buffer counts.
+	 */
+	static boolean reflectionWritesSideEffects(ProgramTranslation.Reflection reflection) {
+		return !reflection.images().isEmpty()
+			|| reflection.buffers().stream().anyMatch(ProgramTranslation.Reflection.ResourceUse::storage);
+	}
+
+	/**
 	 * Whether any redirected pipeline serves the world (one pack variant exists): the redirector takes the world passes
 	 * over and {@code EngineFrame} stops copying the vanilla picture into colortex0.
 	 */
@@ -1188,7 +1319,7 @@ public final class GbufferPlans implements AutoCloseable {
 			reads[phase.ordinal()] = new int[0];
 			programGroups.add(Map.of());
 		}
-		return new GbufferPlans(0, layouts, targets, feedback, reads, reads, reads, new int[0], Map.of(),
+		return new GbufferPlans(0, layouts, targets, feedback, reads, reads, reads, new int[0], true, 0, Map.of(),
 			new HashMap<>(plansByName),
 			new ArrayList<>(), new ArrayList<>(), true, PhaseLayout.ofShadow(Set.of()), Map.of(), null, programGroups);
 	}
@@ -1270,6 +1401,12 @@ public final class GbufferPlans implements AutoCloseable {
 		private long startNanos = System.nanoTime();
 		/** The build's stop check (the options' cancel check), read at each stop point before a translation or a Metal call. */
 		private final BooleanSupplier cancelled;
+		/** Whether each named program is a compatibility-profile program (ADR 0010's fact), read once per program. */
+		private final Map<String, Boolean> compatibility = new ConcurrentHashMap<>();
+		/** The build's arm of ADR 0010's switch ({@link Options#alphaTestAtZero}); production reads the property once. */
+		private final boolean alphaTestAtZero;
+		/** States {@link #pipeline} and {@link #cloudsPipeline} had to build (each is one the pre-build did not make). */
+		private final AtomicInteger lateBuilds = new AtomicInteger();
 
 		/** A compiled library, or Metal's text for a source that did not compile. */
 		private record Library(long handle, String error) {
@@ -1285,7 +1422,8 @@ public final class GbufferPlans implements AutoCloseable {
 
 		Builder(long ctx, PackModel model, CustomUniforms custom, Map<Integer, String> colorFormats,
 				Map<Integer, Boolean> mipmaps, Map<Integer, String> shadowFormats, Map<String, ResolvedProgram> runnable,
-				GameCopier copier, ShadowTargets shadowTargets, BooleanSupplier cancelled) {
+				GameCopier copier, ShadowTargets shadowTargets, BooleanSupplier cancelled, boolean alphaTestAtZero) {
+			this.alphaTestAtZero = alphaTestAtZero;
 			this.mipmaps = mipmaps;
 			this.ctx = ctx;
 			this.model = model;
@@ -1369,11 +1507,12 @@ public final class GbufferPlans implements AutoCloseable {
 					continue;
 				}
 				// The shadow pass blends only by directive (blendOf): its pipelines take no game blend.
-				PipelineKey key = new PipelineKey(program.name(), GbufferPhase.OPAQUE, format, topology, null);
+				boolean alphaTest = hasAlphaTest(program, gameCuts(game), plannedTerrain(game));
+				PipelineKey key = new PipelineKey(program.name(), GbufferPhase.OPAQUE, format, topology, null, alphaTest);
 				this.shadowKeys.add(key);
 				Built built = this.pipelines.get(key);
 				if (built == null) {
-					built = buildShadow(program, format, topology);
+					built = buildShadow(program, format, topology, alphaTest);
 					this.pipelines.put(key, built);
 				}
 				if (built.pso() != 0) {
@@ -1411,19 +1550,25 @@ public final class GbufferPlans implements AutoCloseable {
 			final @Nullable VertexFormat format;
 			final PrimitiveTopology topology;
 			final @Nullable BlendFunction blend;
+			/** Whether this game pipeline's own shader names an alpha cut (ADR 0010: the rule's second source). */
+			final boolean gameCuts;
+			/** Whether this game pipeline is terrain the engine plans itself (ADR 0010: the rule's third source). */
+			final boolean plannedTerrain;
 			final GbufferPhase phase;
 			final List<String> chain;
 			int next;
 			boolean resolved;
 
 			Cell(boolean clouds, @Nullable VertexFormat format, PrimitiveTopology topology, GbufferPhase phase,
-					List<String> chain, @Nullable BlendFunction blend) {
+					List<String> chain, @Nullable BlendFunction blend, boolean gameCuts, boolean plannedTerrain) {
 				this.clouds = clouds;
 				this.format = format;
 				this.topology = topology;
 				this.phase = phase;
 				this.chain = chain;
 				this.blend = blend;
+				this.gameCuts = gameCuts;
+				this.plannedTerrain = plannedTerrain;
 			}
 		}
 
@@ -1454,6 +1599,8 @@ public final class GbufferPlans implements AutoCloseable {
 					continue;
 				}
 				boolean blends = blends(game);
+				boolean cuts = gameCuts(game);
+				boolean planned = plannedTerrain(game);
 				PrimitiveTopology topology = game.getPrimitiveTopology();
 				for (PassKind kind : new PassKind[] {PassKind.GBUFFERS, PassKind.HAND}) {
 					for (GbufferPhase phase : GbufferPhase.values()) {
@@ -1463,7 +1610,8 @@ public final class GbufferPlans implements AutoCloseable {
 						for (GbufferMapping.Domain domain : GbufferMapping.Domain.values()) {
 							Optional<GbufferMapping.Row> row = GbufferMapping.row(kind, phase, location, domain, blends);
 							if (row.isPresent()) {
-								cells.add(new Cell(clouds, format, topology, phase, row.get().chain(), gameBlend(game)));
+								cells.add(new Cell(clouds, format, topology, phase, row.get().chain(), gameBlend(game),
+									cuts, planned));
 							}
 						}
 					}
@@ -1492,7 +1640,8 @@ public final class GbufferPlans implements AutoCloseable {
 								cell.next++;  // not runnable: the chain goes on, as firstPack does
 								continue;
 							}
-							PipelineKey key = new PipelineKey(program.name(), cell.phase, cell.format, cell.topology, cell.blend);
+							PipelineKey key = new PipelineKey(program.name(), cell.phase, cell.format, cell.topology,
+								cell.blend, hasAlphaTest(program, cell.gameCuts, cell.plannedTerrain));
 							Built built = this.pipelines.get(key);
 							if (built == null) {
 								if (!wave.containsKey(key)) {
@@ -1520,9 +1669,11 @@ public final class GbufferPlans implements AutoCloseable {
 		/** One pipeline state's build (a pool worker's body); the result is cached under its key. */
 		private Built buildState(ResolvedProgram program, Cell cell) {
 			checkCancelled(this.cancelled);  // a stop before any translation or compile of this state
-			Built built = cell.clouds ? buildClouds(program, cell.phase, cell.topology, cell.blend)
-				: build(program, cell.phase, cell.format, cell.topology, cell.blend);
-			this.pipelines.put(new PipelineKey(program.name(), cell.phase, cell.format, cell.topology, cell.blend), built);
+			boolean alphaTest = hasAlphaTest(program, cell.gameCuts, cell.plannedTerrain);
+			Built built = cell.clouds ? buildClouds(program, cell.phase, cell.topology, cell.blend, alphaTest)
+				: build(program, cell.phase, cell.format, cell.topology, cell.blend, alphaTest);
+			this.pipelines.put(new PipelineKey(program.name(), cell.phase, cell.format, cell.topology, cell.blend,
+				alphaTest), built);
 			return built;
 		}
 
@@ -1632,6 +1783,32 @@ public final class GbufferPlans implements AutoCloseable {
 			return java.util.Arrays.copyOf(strides, count);
 		}
 
+		/** The pack's {@code alphaTest.<program>} for one program, its own or the serving program's (ADR 0010's first
+		 * source), or null when it sets none. */
+		private ShaderProperties.@Nullable AlphaTest alphaTestOf(ResolvedProgram program) {
+			return this.model.properties().alphaTestOf(program).orElse(null);
+		}
+
+		/** Whether the program is a compatibility-profile program: its stage text writes {@code gl_FragColor} or
+		 * {@code gl_FragData} ({@link ProgramRequests#compatibilityProfile}, the one copy of the predicate). */
+		private static boolean compatibilityProfile(ResolvedProgram program) {
+			StringBuilder all = new StringBuilder();
+			for (StageFile file : program.stages()) {
+				all.append('\n').append(file.text());
+			}
+			return ProgramRequests.compatibilityProfile(all);
+		}
+
+		/** ADR 0010's rule for one program on one game pipeline ({@link GbufferPlans#hasAlphaTest} with the engine's
+		 * switch). Pure: no GPU, no pack beyond its directive. The profile fact is read once per program of the build;
+		 * the pipeline's two facts ({@link GbufferPlans#gameCuts}, {@link GbufferPlans#plannedTerrain}) are the caller's,
+		 * computed once per pipeline at each key site. */
+		private boolean hasAlphaTest(ResolvedProgram program, boolean gameCuts, boolean plannedTerrain) {
+			return GbufferPlans.hasAlphaTest(alphaTestOf(program), gameCuts, plannedTerrain,
+				this.compatibility.computeIfAbsent(program.name(), unused -> compatibilityProfile(program)),
+				this.alphaTestAtZero);
+		}
+
 		/**
 		 * Whether the game pipeline blends: any of its colour target states carries a blend function (rule 1's fact;
 		 * 26.3 RenderPipelines javap 2026-11-14: entity_shadow and the text pipelines carry
@@ -1660,7 +1837,8 @@ public final class GbufferPlans implements AutoCloseable {
 					reasons.append(name).append(": not runnable; ");
 					continue;
 				}
-				Built built = pipeline(program, phase, format, topology, gameBlend(game));
+				Built built = pipeline(program, phase, format, topology, gameBlend(game), gameCuts(game),
+					plannedTerrain(game));
 				if (built.pso() != 0) {
 					int group = groupOf(phase, program.name());
 					return new Found(pack(built, program, group, GbufferMapping.renderStage(row.renderStage()), game), "");
@@ -1695,7 +1873,8 @@ public final class GbufferPlans implements AutoCloseable {
 					reasons.append(name).append(": not runnable; ");
 					continue;
 				}
-				Built built = cloudsPipeline(program, phase, topology, gameBlend(game));
+				Built built = cloudsPipeline(program, phase, topology, gameBlend(game), gameCuts(game),
+					plannedTerrain(game));
 				if (built.pso() != 0) {
 					int group = groupOf(phase, program.name());
 					return new Found(pack(built, program, group, GbufferMapping.renderStage(row.renderStage()), game), "");
@@ -1707,22 +1886,24 @@ public final class GbufferPlans implements AutoCloseable {
 
 		/** The pipeline states of a clouds program, cached like the format-keyed ones (key format null: the clouds). */
 		private Built cloudsPipeline(ResolvedProgram program, GbufferPhase phase, PrimitiveTopology topology,
-				@Nullable BlendFunction blend) {
-			PipelineKey key = new PipelineKey(program.name(), phase, null, topology, blend);
+				@Nullable BlendFunction blend, boolean gameCuts, boolean plannedTerrain) {
+			boolean alphaTest = hasAlphaTest(program, gameCuts, plannedTerrain);
+			PipelineKey key = new PipelineKey(program.name(), phase, null, topology, blend, alphaTest);
 			Built built = this.pipelines.get(key);
 			if (built == null) {
-				built = buildClouds(program, phase, topology, blend);
+				this.lateBuilds.incrementAndGet();
+				built = buildClouds(program, phase, topology, blend, alphaTest);
 				this.pipelines.put(key, built);
 			}
 			return built;
 		}
 
 		private Built buildClouds(ResolvedProgram program, GbufferPhase phase, PrimitiveTopology topology,
-				@Nullable BlendFunction blend) {
+				@Nullable BlendFunction blend, boolean alphaTest) {
 			PhaseLayout attachments = layoutOf(phase, program);
 			ProgramRequest request = ProgramRequests.gbuffers(program, this.model, this.custom, this.colorFormats,
 				this.mipmaps, CloudsLayout.LAYOUT, attachments::attachmentOf, topology == PrimitiveTopology.POINTS,
-				CloudsLayout.PROLOGUE, this.shadowTargets);
+				alphaTest, CloudsLayout.PROLOGUE, this.shadowTargets);
 			return request == null ? Built.failed("the program has no gbuffers request (no vertex or fragment stage)")
 				: compile(request, program, attachments, this.colorFormats, false, vertexWords(0, List.of()), topology,
 					blend, PrologueFacts.NONE);
@@ -1783,31 +1964,35 @@ public final class GbufferPlans implements AutoCloseable {
 		 * different states (the blend is baked into the Metal pipeline).
 		 */
 		private Built pipeline(ResolvedProgram program, GbufferPhase phase, VertexFormat format, PrimitiveTopology topology,
-				@Nullable BlendFunction blend) {
-			PipelineKey key = new PipelineKey(program.name(), phase, format, topology, blend);
+				@Nullable BlendFunction blend, boolean gameCuts, boolean plannedTerrain) {
+			boolean alphaTest = hasAlphaTest(program, gameCuts, plannedTerrain);
+			PipelineKey key = new PipelineKey(program.name(), phase, format, topology, blend, alphaTest);
 			Built built = this.pipelines.get(key);
 			if (built == null) {
-				built = build(program, phase, format, topology, blend);
+				this.lateBuilds.incrementAndGet();
+				built = build(program, phase, format, topology, blend, alphaTest);
 				this.pipelines.put(key, built);
 			}
 			return built;
 		}
 
 		private Built build(ResolvedProgram program, GbufferPhase phase, VertexFormat format, PrimitiveTopology topology,
-				@Nullable BlendFunction blend) {
-			return buildWith(program, layoutOf(phase, program), this.colorFormats, false, format, topology, blend);
+				@Nullable BlendFunction blend, boolean alphaTest) {
+			return buildWith(program, layoutOf(phase, program), this.colorFormats, false, format, topology, blend, alphaTest);
 		}
 
 		/**
 		 * A shadow program's state for one vertex format and topology (E5): the shadow layout and formats, and no game blend
 		 * (the shadow pass blends only by directive, {@link GbufferPlans#blendOf}).
 		 */
-		private Built buildShadow(ResolvedProgram program, VertexFormat format, PrimitiveTopology topology) {
-			return buildWith(program, this.shadowLayout, this.shadowFormats, true, format, topology, null);
+		private Built buildShadow(ResolvedProgram program, VertexFormat format, PrimitiveTopology topology,
+				boolean alphaTest) {
+			return buildWith(program, this.shadowLayout, this.shadowFormats, true, format, topology, null, alphaTest);
 		}
 
 		private Built buildWith(ResolvedProgram program, PhaseLayout attachments, Map<Integer, String> targetFormats,
-				boolean shadow, VertexFormat format, PrimitiveTopology topology, @Nullable BlendFunction blend) {
+				boolean shadow, VertexFormat format, PrimitiveTopology topology, @Nullable BlendFunction blend,
+				boolean alphaTest) {
 			ProgramRequest.VertexLayout layout = VertexLayoutRegistry.vertexLayoutFor(format);
 			PrologueFacts facts = VertexLayoutRegistry.prologueFor(format);
 			if (layout != null && (facts.hasRegion() || facts.hasGlobals())) {
@@ -1828,9 +2013,9 @@ public final class GbufferPlans implements AutoCloseable {
 			boolean points = topology == PrimitiveTopology.POINTS;
 			ProgramRequest request = shadow
 				? ProgramRequests.shadow(program, this.model, this.custom, targetFormats, layout, attachments::attachmentOf,
-					points, this.shadowTargets)
+					points, alphaTest, this.shadowTargets)
 				: ProgramRequests.gbuffers(program, this.model, this.custom, targetFormats, this.mipmaps, layout,
-					attachments::attachmentOf, points, this.shadowTargets);
+					attachments::attachmentOf, points, alphaTest, this.shadowTargets);
 			if (request == null) {
 				return Built.failed("the program has no gbuffers request (no vertex or fragment stage)");
 			}
@@ -1990,6 +2175,8 @@ public final class GbufferPlans implements AutoCloseable {
 		 * ({@link ShaderProperties#alphaTestOf}: its own name's, else the serving program's); 0 when the pack switches the test
 		 * off, so a program that reads {@code alphaTestRef} and tests itself discards nothing, as a compatibility-profile
 		 * program then gets no test (ProgramRequests); else the game pipeline's own cutout ({@link #defaultAlphaTestRef}).
+		 * 0 is also the reference on planned terrain the rule leaves the test out of (ADR 0010), so the value does
+		 * not say whether the rule asked for the test.
 		 */
 		private float alphaTestRef(ResolvedProgram program, RenderPipeline game) {
 			ShaderProperties.AlphaTest test = this.model.properties().alphaTestOf(program).orElse(null);
@@ -2003,9 +2190,12 @@ public final class GbufferPlans implements AutoCloseable {
 		private Pack pack(Built built, ResolvedProgram program, int group, int renderStage, RenderPipeline game) {
 			DepthStencilState state = game.getDepthStencilState();
 			float alphaTestRef = alphaTestRef(program, game);
+			// ADR 0010: the variant's function is the one built under this pipeline's fact; the per-draw reference stays
+			// as it is (0 where there is no test).
+			boolean alphaTest = hasAlphaTest(program, gameCuts(game), plannedTerrain(game));
 			return new Pack(built.pso(), built.psoNoDepth(), binding(GameDepth.flipped(state)), binding(state), game.isCull(),
 				game.getPolygonMode() == PolygonMode.WIREFRAME, MetalBridge.primitive(game.getPrimitiveTopology()), program.name(),
-				renderStage, alphaTestRef, built.reflection(), built.textures(), built.images(), built.buffers(),
+				renderStage, alphaTestRef, alphaTest, built.reflection(), built.textures(), built.images(), built.buffers(),
 				built.perVertexIdSlot(), built.overlaySlot(), built.prologue(), isClouds(game), group);
 		}
 
@@ -2018,10 +2208,11 @@ public final class GbufferPlans implements AutoCloseable {
 		 */
 		private Pack shadowPack(Built built, ResolvedProgram program, int renderStage, RenderPipeline game) {
 			float alphaTestRef = alphaTestRef(program, game);
+			boolean alphaTest = hasAlphaTest(program, gameCuts(game), plannedTerrain(game));
 			DepthBinding depth = binding(new DepthStencilState(CompareOp.LESS_THAN_OR_EQUAL, true, 0, 0));
 			return new Pack(built.pso(), built.psoNoDepth(), depth, depth, game.isCull(),
 				game.getPolygonMode() == PolygonMode.WIREFRAME, MetalBridge.primitive(game.getPrimitiveTopology()), program.name(),
-				renderStage, alphaTestRef, built.reflection(), built.textures(), built.images(), built.buffers(),
+				renderStage, alphaTestRef, alphaTest, built.reflection(), built.textures(), built.images(), built.buffers(),
 				built.perVertexIdSlot(), built.overlaySlot(), built.prologue(), false, 0);
 		}
 
@@ -2058,7 +2249,7 @@ public final class GbufferPlans implements AutoCloseable {
 
 		GbufferPlans finish() {
 			Stats stats = new Stats(this.packVariants.get(), this.gameVariants.get(), this.translations.size(),
-				this.libraries.size(), this.pipelines.size(), this.psos.size(), this.translateNanos.get(),
+				this.libraries.size(), this.pipelines.size(), this.psos.size(), this.lateBuilds.get(), this.translateNanos.get(),
 				this.libraryNanos.get(), this.psoNanos.get(), System.nanoTime() - this.startNanos, this.threads);
 			this.translations.clear();  // the translations live as long as the build; the plans keep their reflections
 			releaseLibraries();
@@ -2073,7 +2264,8 @@ public final class GbufferPlans implements AutoCloseable {
 				programGroups.add(byName);
 			}
 			return new GbufferPlans(this.ctx, this.layouts, this.targets, this.feedback, this.reads, pipelineReads(false),
-				pipelineReads(true), shadowLevelReads(), this.colorFormats, this.plans, this.owned,
+				pipelineReads(true), shadowLevelReads(), shadowWritesSideEffects(), shadowPipelineCount(), this.colorFormats,
+				this.plans, this.owned,
 				new ArrayList<>(this.copies.values()), this.servesWorld, this.shadowLayout, this.shadowFormats, stats,
 				programGroups);
 		}
@@ -2097,6 +2289,37 @@ public final class GbufferPlans implements AutoCloseable {
 				}
 			}
 			return set.stream().mapToInt(Integer::intValue).toArray();
+		}
+
+		/**
+		 * Whether any built shadow-stage program binds a custom image or a writable storage buffer (ADR 0011): such a pack
+		 * (voxel floodfill, coloured block lighting) writes state the light's ray cannot predict, so the occlusion cull stays
+		 * off. The guard is {@link #shadowLevelReads}'s, so {@code buffers()} lists {@code QsFrame}/{@code QsDraw} too and only
+		 * a {@code storage} buffer counts.
+		 */
+		private boolean shadowWritesSideEffects() {
+			for (Map.Entry<PipelineKey, Built> entry : this.pipelines.entrySet()) {
+				Built built = entry.getValue();
+				if (!this.shadowKeys.contains(entry.getKey()) || built.pso() == 0 || built.reflection() == null) {
+					continue;
+				}
+				if (reflectionWritesSideEffects(built.reflection())) {
+					return true;
+				}
+			}
+			return false;
+		}
+
+		/** How many built shadow-stage pipelines there are (the gate's own count, so a test can prove it read some). */
+		private int shadowPipelineCount() {
+			int count = 0;
+			for (Map.Entry<PipelineKey, Built> entry : this.pipelines.entrySet()) {
+				Built built = entry.getValue();
+				if (this.shadowKeys.contains(entry.getKey()) && built.pso() != 0 && built.reflection() != null) {
+					count++;
+				}
+			}
+			return count;
 		}
 
 		/**

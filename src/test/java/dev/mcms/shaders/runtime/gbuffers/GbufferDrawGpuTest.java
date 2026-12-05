@@ -111,6 +111,11 @@ class GbufferDrawGpuTest {
 		}
 
 		@Override
+		public boolean alphaTest() {
+			return true;
+		}
+
+		@Override
 		public ProgramTranslation.Reflection reflection() {
 			// The stub's pipelines sample each game texture in the fragment stage, through the slot its binding names.
 			List<ProgramTranslation.Reflection.SamplerUse> samplers = new ArrayList<>();

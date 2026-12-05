@@ -1758,6 +1758,18 @@ public final class Engine {
 		}
 	}
 
+	/**
+	 * The set's shadow occlusion gate (ADR 0011 rule 1): {@code shadow.culling} is {@code TRUE} (a {@code false} pack draws
+	 * every caster, and a {@code reversed} pack voxelizes in-view dark caves the light never reaches), the pack does not set
+	 * {@code voxelizeLightBlocks}, and no built shadow-stage program binds a custom image or a writable storage buffer
+	 * ({@link GbufferPlans#shadowWritesSideEffects()}).
+	 */
+	static boolean occlusionAllowed(ShaderProperties properties, boolean shadowWritesSideEffects) {
+		return properties.shadowCulling().orElse(ShaderProperties.ShadowCulling.TRUE) == ShaderProperties.ShadowCulling.TRUE
+			&& !Boolean.TRUE.equals(properties.booleans().get("voxelizeLightBlocks"))
+			&& !shadowWritesSideEffects;
+	}
+
 	private static boolean sodiumClassesPresent() {
 		try {
 			Class.forName("net.caffeinemc.mods.sodium.client.render.SodiumWorldRenderer", false,
@@ -1967,7 +1979,10 @@ public final class Engine {
 				this.shadowOps = new ShadowPassOps(shadowCamera, this.shadowTargets, built.shadowLayout(), this.delegate,
 					this.shadowDispatch);
 				this.shadowDriver = new ShadowFrameDriver(new ShadowFrame(this.shadowOps), content, ShadowLists::detach);
-				ShadowLists.attach(shadowCamera, content);
+				// ADR 0011: the shadow occlusion cull runs only when the pack's own culling is on, the pack does not voxelize
+				// light blocks, and no shadow-stage program writes an image or storage buffer.
+				ShadowLists.attach(shadowCamera, content, this.model != null
+					&& occlusionAllowed(this.model.properties(), built.shadowWritesSideEffects()));
 				ShadowComposites.get().attach(enc -> {
 					EngineFrame active = this.frame;
 					Targets current = this.targets;

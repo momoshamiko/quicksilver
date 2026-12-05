@@ -1741,7 +1741,9 @@ public final class GbufferDelegate implements PassDelegate {
 		}
 		if (pv != null) {
 			sb.append(" variant=pack:").append(pv.program()).append(" renderStage=").append(pv.renderStage())
-				.append(" alphaRef=").append(DrawLog.fmt(pv.alphaTestRef())).append(" idSlot=").append(pv.perVertexIdSlot());
+				.append(" alphaRef=").append(DrawLog.fmt(pv.alphaTestRef()))
+				.append(" alphaTest=").append(pv.alphaTest() ? "yes" : "no")
+				.append(" idSlot=").append(pv.perVertexIdSlot());
 		} else if (gv != null) {
 			sb.append(" variant=game:").append(gv.ownPipeline() ? "own" : "copy");
 		} else {

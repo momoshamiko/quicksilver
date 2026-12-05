@@ -30,6 +30,11 @@ class EngineMixinGateTest {
 		assertTrue(McmsMetalMixinPlugin.engineMixinApplies("SodiumEngineGlobalUniformsMixin", "0.9.3+mc26.3"));
 		assertTrue(McmsMetalMixinPlugin.engineMixinApplies("SodiumEngineStartMixin", "0.9.3-beta.1+mc26.3"),
 			"the build part after + does not decide");
+		assertTrue(McmsMetalMixinPlugin.engineMixinApplies("SodiumEngineSectionGraphVersionMixin", "0.9.3"),
+			"the section graph version hook follows the Sodium allow-list");
+		assertTrue(McmsMetalMixinPlugin.engineMixinApplies("SodiumEngineSectionGraphVersionMixin", "0.9.3-beta.1"));
+		assertFalse(McmsMetalMixinPlugin.engineMixinApplies("SodiumEngineSectionGraphVersionMixin", "0.10.0"),
+			"an unchecked release keeps the section graph version hook off");
 		assertFalse(McmsMetalMixinPlugin.engineMixinApplies("SodiumEngineStartMixin", "0.9.3-beta.2"),
 			"an unchecked release keeps the engine's Sodium hooks off");
 		assertFalse(McmsMetalMixinPlugin.engineMixinApplies("SodiumEngineStartMixin", null),

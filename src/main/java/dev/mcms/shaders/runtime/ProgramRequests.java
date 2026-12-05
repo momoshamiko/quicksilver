@@ -360,22 +360,28 @@ public final class ProgramRequests {
 	 *
 	 * @param attachmentOf the phase layout's attachment index of each written target
 	 * @param drawsPoints  the pipeline draws points ({@code gl_PointSize})
+	 * @param hasAlphaTest whether the rule asks for the engine's compatibility alpha test on this draw (ADR 0010,
+	 *                     {@code GbufferPlans.hasAlphaTest}): false, which among compatibility programs without
+	 *                     {@code off} only planned terrain without a directive and without a cut gives, leaves the test
+	 *                     out of the fragment function. A modern-syntax program and a program the pack sets {@code off}
+	 *                     also get no test
 	 */
 	public static @Nullable ProgramRequest gbuffers(ResolvedProgram program, PackModel model, CustomUniforms custom,
 			Map<Integer, String> colorFormats, Map<Integer, Boolean> mipmaps, ProgramRequest.VertexLayout layout,
-			java.util.function.IntUnaryOperator attachmentOf, boolean drawsPoints, ShadowTargets shadowLayout) {
-		return gbuffers(program, model, custom, colorFormats, mipmaps, layout, attachmentOf, drawsPoints, null,
-			shadowLayout);
+			java.util.function.IntUnaryOperator attachmentOf, boolean drawsPoints, boolean hasAlphaTest,
+			ShadowTargets shadowLayout) {
+		return gbuffers(program, model, custom, colorFormats, mipmaps, layout, attachmentOf, drawsPoints, hasAlphaTest,
+			null, shadowLayout);
 	}
 
 	/** The clouds spelling: {@code clouds} is null for geometry with a vertex format, and the prologue pulls the
 	 * game's own clouds vertex data for a layout without attributes (CloudsLayout). */
 	public static @Nullable ProgramRequest gbuffers(ResolvedProgram program, PackModel model, CustomUniforms custom,
 			Map<Integer, String> colorFormats, Map<Integer, Boolean> mipmaps, ProgramRequest.VertexLayout layout,
-			java.util.function.IntUnaryOperator attachmentOf, boolean drawsPoints,
+			java.util.function.IntUnaryOperator attachmentOf, boolean drawsPoints, boolean hasAlphaTest,
 			ProgramRequest.CloudsPrologue clouds, ShadowTargets shadowLayout) {
 		return request(ProgramRequest.Family.GBUFFERS, program, model, custom, colorFormats, mipmaps, layout, attachmentOf,
-			drawsPoints, clouds, shadowLayout);
+			drawsPoints, hasAlphaTest, clouds, shadowLayout);
 	}
 
 	/**
@@ -386,9 +392,10 @@ public final class ProgramRequests {
 	 */
 	public static @Nullable ProgramRequest shadow(ResolvedProgram program, PackModel model, CustomUniforms custom,
 			Map<Integer, String> shadowFormats, ProgramRequest.VertexLayout layout,
-			java.util.function.IntUnaryOperator attachmentOf, boolean drawsPoints, ShadowTargets shadowLayout) {
+			java.util.function.IntUnaryOperator attachmentOf, boolean drawsPoints, boolean hasAlphaTest,
+			ShadowTargets shadowLayout) {
 		return request(ProgramRequest.Family.SHADOW, program, model, custom, shadowFormats, Map.of(), layout, attachmentOf,
-			drawsPoints, null, shadowLayout);
+			drawsPoints, hasAlphaTest, null, shadowLayout);
 	}
 
 	/**
@@ -451,7 +458,7 @@ public final class ProgramRequests {
 	private static @Nullable ProgramRequest request(ProgramRequest.Family family, ResolvedProgram program, PackModel model,
 			CustomUniforms custom, Map<Integer, String> colorFormats, Map<Integer, Boolean> mipmaps,
 			ProgramRequest.VertexLayout layout, java.util.function.IntUnaryOperator attachmentOf, boolean drawsPoints,
-			ProgramRequest.CloudsPrologue clouds, ShadowTargets shadowLayout) {
+			boolean hasAlphaTest, ProgramRequest.CloudsPrologue clouds, ShadowTargets shadowLayout) {
 		List<StageSource> stages = new ArrayList<>();
 		StringBuilder all = new StringBuilder();
 		for (StageFile file : program.stages()) {
@@ -549,14 +556,17 @@ public final class ProgramRequests {
 		}
 		addDistantBlock(blocks);
 		ShaderProperties.AlphaTest configured = model.properties().alphaTestOf(program).orElse(null);
-		boolean legacy = all.indexOf("gl_FragColor") >= 0 || all.indexOf("gl_FragData") >= 0;
 		ProgramRequest.AlphaTest alphaTest = null;
-		if (legacy && (configured == null || !configured.off())) {
+		// The fact decides; the pack's off is refused here too, so no call can ask for a test the pack switched off
+		// (its record carries no function) and the request stays safe for a caller that skips the rule.
+		if (hasAlphaTest && compatibilityProfile(all) && (configured == null || !configured.off())) {
 			// engine-pack-format.md section 12: the compatibility profile applies the alpha test itself; modern syntax
 			// gets only alphaTestRef and discards on its own. The default without a configured alphaTest.<program> is
 			// the documented check itself (OptiFine shaders.txt: "the check is \"if (color.a < alphaTestRef) discard;\""):
 			// alpha passes at or above the reference — GEQUAL, never LESS (LESS passes alpha below the reference and
 			// discarded every ordinary fragment: the all-zero colortex4 of the 2026-11-14 classes preview).
+			// ADR 0010: whether the draw has the test at all is the caller's fact (hasAlphaTest), never the reference's
+			// value: 0 is also the value of off and of a pack's own GREATER 0.
 			alphaTest = new ProgramRequest.AlphaTest(configured != null ? configured.func() : "GEQUAL", "alphaTestRef");
 		}
 		ProgramRequest.PerVertexIds perVertexIds = PER_VERTEX_ID_NAMES.matcher(all).find()
@@ -567,6 +577,13 @@ public final class ProgramRequests {
 		return new ProgramRequest(program.name(), family, stages, layout, outputs, textures,
 			images, buffers, new UniformSchema(List.copyOf(blocks)), alphaTest, drawsPoints, perVertexIds, overlayColor,
 			clouds);
+	}
+
+	/** Whether a program's stage text is a compatibility-profile program: it writes {@code gl_FragColor} or
+	 * {@code gl_FragData} (engine-pack-format.md section 12). One copy of the predicate, so the request and ADR 0010's
+	 * rule ({@code GbufferPlans.hasAlphaTest}) agree on what the profile is. */
+	public static boolean compatibilityProfile(StringBuilder stageText) {
+		return stageText.indexOf("gl_FragColor") >= 0 || stageText.indexOf("gl_FragData") >= 0;
 	}
 
 	/** The colortex index a sampler name reads, or -1 (engine-pack-format.md section 7's aliases). */

@@ -14,9 +14,20 @@ public final class ShadowLists {
 	private ShadowLists() {
 	}
 
-	/** Attaches the set's shadow camera and content switches to both lists. */
+	/** Attaches the set's shadow camera and content switches to both lists, without the occlusion cull. */
 	public static void attach(ShadowCamera camera, ShadowPassSequence.Content content) {
-		ShadowTerrain.get().attach(camera);
+		attach(camera, content, false);
+	}
+
+	/**
+	 * As {@link #attach(ShadowCamera, ShadowPassSequence.Content)}, with the set's shadow occlusion gate (ADR 0011): whether
+	 * the light's terrain list may cull the sections the light cannot reach.
+	 *
+	 * @param allowOcclusion {@code shadow.culling == TRUE}, no {@code voxelizeLightBlocks}, and no shadow-stage image or
+	 *                       storage buffer write
+	 */
+	public static void attach(ShadowCamera camera, ShadowPassSequence.Content content, boolean allowOcclusion) {
+		ShadowTerrain.get().attach(camera, allowOcclusion);
 		ShadowEntities.get().attach(camera, content);
 	}
 

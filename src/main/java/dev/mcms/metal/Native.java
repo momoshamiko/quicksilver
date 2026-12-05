@@ -8,7 +8,8 @@
  * After M5: bindings for mc_vsync_view (the display link follows the game window's display, RIL-476) and mc_vsync_wait_next
  * (-Dmcms.metal.vsyncLowLatency). 2026-10-16 (RIL-481): binding for mc_layer_colorspace_report. 2026-10-18 (ADR 0002, the settings
  * page): bindings for mc_layer_colorspace and mc_layer_hud. E10: the bindings only the Vitrail storage seam called (mc_blit_fill,
- * mc_texture_new_shaped, mc_texture_view_format, mc_clear_storage, mc_blit_texture_box) removed with it.
+ * mc_texture_new_shaped, mc_texture_view_format, mc_clear_storage, mc_blit_texture_box) removed with it. 2026-12-04: binding for
+ * mc_r_depth_clear (sub-rectangle depth clears inside the open render encoder).
  */
 package dev.mcms.metal;
 
@@ -120,6 +121,7 @@ final class Native {
 	private static final MethodHandle R_DEBUG_POP = fn("mc_r_debug_pop", true, null, JAVA_LONG);
 	private static final MethodHandle CLEAR_RECT = fn("mc_clear_rect", false, null, JAVA_LONG, JAVA_LONG, JAVA_LONG,
 		JAVA_FLOAT, JAVA_FLOAT, JAVA_FLOAT, JAVA_FLOAT, JAVA_FLOAT, JAVA_INT, JAVA_INT, JAVA_INT, JAVA_INT, JAVA_INT);
+	private static final MethodHandle R_DEPTH_CLEAR = fn("mc_r_depth_clear", false, null, JAVA_LONG, JAVA_FLOAT, JAVA_INT, JAVA_INT, JAVA_INT, JAVA_INT);
 	private static final MethodHandle LAYER_CONFIGURE = fn("mc_layer_configure", false, null, JAVA_LONG, JAVA_LONG, JAVA_INT, JAVA_INT, JAVA_INT);
 	private static final MethodHandle LAYER_NEXT = fn("mc_layer_next", false, JAVA_LONG, JAVA_LONG);
 	private static final MethodHandle PRESENT = fn("mc_present", false, null, JAVA_LONG, JAVA_LONG, JAVA_LONG);
@@ -286,6 +288,7 @@ final class Native {
 	static void debugPush(long enc, long label) { try { R_DEBUG_PUSH.invokeExact(enc, label); } catch (Throwable t) { throw rethrow(t); } }
 	static void debugPop(long enc) { try { R_DEBUG_POP.invokeExact(enc); } catch (Throwable t) { throw rethrow(t); } }
 	static void clearRect(long enc, long color, long depth, float r, float g, float b, float a, float depthValue, int x, int y, int w, int h, int mip) { try { CLEAR_RECT.invokeExact(enc, color, depth, r, g, b, a, depthValue, x, y, w, h, mip); } catch (Throwable t) { throw rethrow(t); } }
+	static void clearDepthRect(long enc, float depthValue, int x, int y, int w, int h) { try { R_DEPTH_CLEAR.invokeExact(enc, depthValue, x, y, w, h); } catch (Throwable t) { throw rethrow(t); } }
 	static void layerConfigure(long ctx, long layer, int w, int h, int vsync) { try { LAYER_CONFIGURE.invokeExact(ctx, layer, w, h, vsync); } catch (Throwable t) { throw rethrow(t); } }
 	static long layerNext(long layer) { try { return (long) LAYER_NEXT.invokeExact(layer); } catch (Throwable t) { throw rethrow(t); } }
 	static void present(long enc, long drawable, long texture) { try { PRESENT.invokeExact(enc, drawable, texture); } catch (Throwable t) { throw rethrow(t); } }

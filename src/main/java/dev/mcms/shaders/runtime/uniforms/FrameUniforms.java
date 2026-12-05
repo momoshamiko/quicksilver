@@ -271,6 +271,8 @@ public final class FrameUniforms {
 	private static final org.slf4j.Logger LOG = org.slf4j.LoggerFactory.getLogger("Quicksilver");
 	/** One log line per run that the clock hold applied. */
 	private static boolean holdLogged;
+	/** One log line per JVM that a frame-number hold applied: the first held value only, never a later one. */
+	private static boolean frameHoldLogged;
 	private static final float[] ZERO9 = new float[9];
 
 	/** One instance per engine run; the block buffer is preallocated here. */
@@ -309,20 +311,38 @@ public final class FrameUniforms {
 		// The bench's clock hold (mcms.shaders.holdClock, seconds; read every frame so the harness can set it at run
 		// time): holds only the clock (frameTimeCounter and the expression clock); the frame time, the smoothing and
 		// the expression smooth() keep the real dt, as the harness holds Iris's and Vitrail's clocks.
-		advance(in, dt, holdClock());
+		advance(in, dt, holdClock(), holdFrameCounter());
 	}
 
 	/**
-	 * The frame's computation with an explicit frame time; {@link #update} measures the time and calls this.
+	 * The frame's computation with an explicit frame time and no frame-number hold; {@link #update} measures the time
+	 * and calls the four-argument form.
 	 *
 	 * @param in   the frame's captured values
 	 * @param dt   the seconds since the previous frame (always real; the hold does not stop the smoothing)
 	 * @param hold the held clock value in seconds, or a negative number when the clock runs
 	 */
 	void advance(FrameInputs in, float dt, float hold) {
+		advance(in, dt, hold, -1);
+	}
+
+	/**
+	 * The frame's computation with an explicit frame time, clock hold and frame-number hold; {@link #update} reads both
+	 * holds from the system properties and calls this.
+	 *
+	 * @param in          the frame's captured values
+	 * @param dt          the seconds since the previous frame (always real; either hold leaves the smoothing on dt)
+	 * @param hold        the held clock value in seconds, or a negative number when the clock runs
+	 * @param frameHold   the held frame number, or a negative number when the frame counter runs ({@link #holdFrameCounter})
+	 */
+	void advance(FrameInputs in, float dt, float hold, int frameHold) {
 		if (hold >= 0f && !holdLogged) {
 			holdLogged = true;
 			LOG.info("[mcms-shaders] frame clock held at {} s (mcms.shaders.holdClock)", hold);
+		}
+		if (frameHold >= 0 && !frameHoldLogged) {
+			frameHoldLogged = true;
+			LOG.info("[mcms-shaders] frame number held at {} (mcms.shaders.holdFrameCounter)", frameHold);
 		}
 		lastFrameTime = dt;
 		if (hold >= 0f) {
@@ -333,6 +353,7 @@ public final class FrameUniforms {
 				clock -= CLOCK_WRAP;
 			}
 		}
+		// The engine's own count runs on under the hold: releasing the hold serves the real count, as if no hold had been.
 		frameCounter = (frameCounter + 1) % FRAME_WRAP;
 		boolean firstFrame = !hasPrevious;
 		long dayTime = in.dayTime();
@@ -344,7 +365,7 @@ public final class FrameUniforms {
 		float shadowAngle = sunAngle < 0.5f ? sunAngle : sunAngle - 0.5f;
 		putFloat("frameTimeCounter", clock);
 		putFloat("frameTime", lastFrameTime);
-		putInt("frameCounter", frameCounter);
+		putInt("frameCounter", servedFrameCounter(frameCounter, frameHold));
 		putInt("worldTime", worldTime);
 		putInt("worldDay", worldDay);
 		putFloat("sunAngle", sunAngle);
@@ -944,7 +965,8 @@ public final class FrameUniforms {
 	 * ({@code Engine.install}, which a set that lands after a background load goes through), so the next frame's {@code frameTimeCounter}
 	 * is that frame's time and its {@code frameCounter} 0. Iris starts both again in each new dimension and when its pipeline starts a set
 	 * (measured on 2026-11-16 with an instrumented copy of Bliss in the Overworld, the Nether and the End: Iris 41.9, 37.4 and 35.6 s, the
-	 * engine before this 45.5, 86.4 and 127.4 s). A held clock ({@code mcms.shaders.holdClock}) still wins.
+	 * engine before this 45.5, 86.4 and 127.4 s). A held clock ({@code mcms.shaders.holdClock}) still wins, and so does
+	 * a held frame number ({@code mcms.shaders.holdFrameCounter}): the pack keeps reading both held values.
 	 */
 	public void restartClock() {
 		clock = 0f;
@@ -977,6 +999,51 @@ public final class FrameUniforms {
 			System.setProperty("mcms.shaders.holdClockRead", "true");
 		}
 		return holdClockValue;
+	}
+
+	/**
+	 * The frame number a pack reads: the hold while it applies, else the engine's real count. The rule is pure and static
+	 * so the tests need no system property. A hold at or above the counter's wrap ({@value #FRAME_WRAP}) serves its value
+	 * modulo the wrap, so it names a frame of the counter's own range.
+	 *
+	 * @param real the engine's frame counter for this frame
+	 * @param hold the held frame number, or a negative number when the frame counter runs
+	 * @return the value the frame block's {@code frameCounter} takes
+	 */
+	static int servedFrameCounter(int real, int hold) {
+		return hold >= 0 ? hold % FRAME_WRAP : real;
+	}
+
+	private static String holdFrameText;
+	private static int holdFrameValue = -1;
+
+	/**
+	 * The value of {@code mcms.shaders.holdFrameCounter}, or -1 when it is absent, not a whole number in the int range,
+	 * or below 0. Read every frame, but parsed only when the property's text changed. When a hold applies, the engine
+	 * marks itself as the frame number's reader through {@code mcms.shaders.holdFrameCounterRead}, as {@link #holdClock}
+	 * does for the clock: the marker says that a hold applied at some time in this JVM, not that one applies now.
+	 */
+	private static int holdFrameCounter() {
+		String v = System.getProperty("mcms.shaders.holdFrameCounter");
+		if (v == null) {
+			holdFrameText = null;
+			return -1;
+		}
+		if (!v.equals(holdFrameText)) {
+			try {
+				holdFrameValue = Integer.parseInt(v.trim());
+			} catch (NumberFormatException ex) {
+				holdFrameValue = -1;
+			}
+			if (holdFrameValue < 0) {
+				holdFrameValue = -1;
+			}
+			holdFrameText = v;
+		}
+		if (holdFrameValue >= 0) {
+			System.setProperty("mcms.shaders.holdFrameCounterRead", "true");
+		}
+		return holdFrameValue;
 	}
 
 	private static float frac(float v) {

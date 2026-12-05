@@ -105,6 +105,10 @@ class GbufferBuildEquivalenceGpuTest {
 				}
 				assertTrue(parallel.stats().threads() > 1,
 					label + ": the parallel build ran on " + parallel.stats().threads() + " worker(s), not a pool");
+				// ADR 0010: the pre-build's cells name every gbuffers, hand and clouds state, the fact included, so the
+				// plan pass builds none of them itself. Covers the clouds and Sodium cells the alpha-test tests do not.
+				assertEquals(0, parallel.stats().lateBuilds(),
+					label + ": the plan pass built " + parallel.stats().lateBuilds() + " state(s) the pre-build missed");
 				GbufferPlans.Stats s = parallel.stats();
 				System.out.println("[gbuffers-equiv] " + label + ": " + a.size() + " routing lines equal; parallel "
 					+ s.pipelines() + " states, " + s.mslSources() + " MSL sources, " + s.psos() + " Metal pipelines, wall "

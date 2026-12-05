@@ -198,6 +198,17 @@ class CloudsDelegateGpuTest {
 				assertTrue(cloudsLine.contains("22:h=") && cloudsLine.contains("30:h="),
 					"the clouds draw binds both cloud buffers (the positive control): " + cloudsLine);
 				assertTrue(terrainLine.contains("variant=pack:"), "the terrain draw runs a pack program: " + terrainLine);
+				// ADR 0010: the line names whether the rule asks for the test, next to the reference. Translucent terrain
+				// names ALPHA_CUTOUT (0.1) and mcms-classes sets no alphaTest, so that draw's value is exactly yes. The
+				// clouds pipeline names no cut but is no planned terrain either, so the rule keeps the test there: yes
+				// in both arms of the switch. (The value also reads no for a modern-syntax program and for one the pack
+				// sets off; neither is this pack's clouds.)
+				assertTrue(terrainLine.contains(" alphaTest=yes"),
+					"translucent terrain's draw asks for the test: " + terrainLine);
+				assertTrue(cloudsLine.contains(" alphaTest=yes"),
+					"the clouds draw keeps the test: no cut, but no planned terrain either: " + cloudsLine);
+				assertTrue(cloudsLine.contains(" alphaRef=0.0000"),
+					"its per-draw reference is 0: the clouds pipeline names no cut: " + cloudsLine);
 				assertFalse(terrainLine.contains("22:h=") || terrainLine.contains("30:h="),
 					"the terrain draw after the clouds binds no cloud buffer: " + terrainLine);
 			} finally {

@@ -608,6 +608,8 @@ public final class CorpusTranslatorTest {
 		// The compatibility alpha test (engine-pack-format 12, 15): a compatibility gbuffers program (one that writes
 		// gl_FragData or gl_FragColor) gets the pack's alphaTest.<program> when it sets one, else GREATER against the
 		// engine's alphaTestRef (the corpus's choice of default, not a measured one). A program that sets it off has none.
+		// The corpus translates without a game pipeline, so it keeps the switch's arm (ADR 0010 decision 6): every
+		// compatibility gbuffers program the pack did not set off gets the test.
 		ShaderProperties.AlphaTest configured = model.properties().alphaTests().get(p.name());
 		boolean compatibility = all.contains("gl_FragData") || all.contains("gl_FragColor");
 		ProgramRequest.AlphaTest alpha = null;

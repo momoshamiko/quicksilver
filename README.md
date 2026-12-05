@@ -17,7 +17,7 @@ that release asset, and its `SHA256SUMS` gives the jar's hash (the packed `nativ
 
 Names: the public name is Quicksilver (chosen 2026-10-16). Players see it as the mod id `quicksilver`, the shown
 name "Quicksilver", the jar `quicksilver-<version>.jar`, the driver string in the game's log ("Using graphics backend Metal,
-using drivers: Metal (Quicksilver 0.2.3, from mcopt 0.3.0-alpha.2)") and the MSL cache folder `<game dir>/quicksilver/`.
+using drivers: Metal (Quicksilver 0.2.4, from mcopt 0.3.0-alpha.2)") and the MSL cache folder `<game dir>/quicksilver/`.
 The project's internal name stays where players choose nothing: this folder, the package `dev.mcms.metal`, the
 `-Dmcms.metal.*` properties, the mixin config `mcms-metal.mixins.json`, the native library `libmcmsmetal.dylib`, and the
 `mcms-metal` tag at the start of the backend's log lines and error messages (bench scripts such as `bench/soak_check.py`
@@ -41,7 +41,7 @@ Needs macOS on Apple silicon, JDK 25 and Xcode's command line tools (`clang`):
 
 In the development repository: `cd mod/mcms-metal && JAVA_HOME=$PWD/../../.tools/jdk-25/Contents/Home ./gradlew build`.
 Gradle fetches the mixin targets (Sodium 0.9.3, Distant Horizons 3.3.4) from Modrinth's Maven by version id; they
-are compile-only and do not ship in the jar. The jar (`build/libs/quicksilver-0.2.3.jar`) packs `natives/libmcmsmetal.dylib`
+are compile-only and do not ship in the jar. The jar (`build/libs/quicksilver-0.2.4.jar`) packs `natives/libmcmsmetal.dylib`
 (built by `clang` from `src/main/native/mcmetal.m` and `mcshaders.m`), `LICENSE` and `NOTICE`.
 
 ## Settings
@@ -123,6 +123,12 @@ still cannot be made, for example when the library does not load, `MetalBackend.
 | `mcms.shaders.upscaler` | `metalfx` | profiling only (ADR 0008): `bilinear` upscales with the engine's copy draw instead of MetalFX, `refuse` makes MetalFX refuse as an unsupported device does (the fallback's own run) |
 | `mcms.shaders.upscaleFactor` | unset | profiling only (ADR 0008's equal-look comparison): a scale above 1 and at most 2 replaces the Upscaling setting's while the setting is not Off |
 | `mcms.shaders.standardRoad`, `mcms.shaders.mathMode` | off, `relaxed` | profiling only (E9): `standardRoad=true` sends every full-screen program down the standard road (glslang and SPIRV-Cross); `mathMode=fast` or `safe` compiles the packs' libraries in that math mode instead of relaxed |
+| `mcms.shaders.holdClock` | unset | profiling and picture sets: holds the packs' `frameTimeCounter` at that many seconds (read every frame, so a bench harness can set it at run time) and marks `mcms.shaders.holdClockRead` when it applies |
+| `mcms.shaders.holdFrameCounter` | unset | profiling and picture sets: holds the packs' `frameCounter` at that whole number, 0 or above (read every frame; a value at or above the counter's wrap 720720 serves its value modulo the wrap; any other text holds nothing — a decimal such as `5.0`, a number past the int range, a negative number); marks `mcms.shaders.holdFrameCounterRead` when it applies. Independent of `holdClock`; the engine's own count runs on and the pack sees it again once the property is removed |
+| `mcms.shaders.shadowOcclusion` | on | ADR 0011: `false` turns the light's directional shadow occlusion cull off (every caster the frustum holds is listed), for single-jar A/B comparison without rebuilding; read each build of the light's list |
+| `mcms.shaders.shadowOcclusionCache` | on | ADR 0011 Revision 2: `true` keeps the light's occlusion grid across frames while the section graph and the light frame's drift allow; `false` sweeps every build; `verify` also sweeps every cache hit into a scratch grid and logs an error if the cached grid culled a cell that sweep lights (the live check for Verification item 2) |
+| `mcms.shaders.shadowOcclusionLog` | off | ADR 0011 diagnostics: `true` logs the occlusion build's median and p95 time (microseconds) and, per interval, its cache hits and rebuilds with the rebuild-only median/p95, then the grid and lit/culled counts, once per second |
+| `mcms.shaders.shadowCasterCull` | on | ADR 0011 map-view check: `false` turns the caster cull off alone (the occlusion cull stays on), so the shadow map's texels can be compared with and without occlusion |
 | `mcms.shaders.loadOutputs`, `mcms.shaders.keepDeadTargets` | off, off | profiling only (E9): `loadOutputs=true` makes every full-screen pass load the targets it overwrites (no "don't care" loads); `keepDeadTargets=true` runs every pass and stores every output, the targets no program reads too |
 | `mcms.metal.fence` | `true` | a fence made right after a submit names that submit, so a uniform-ring slot frees a frame sooner |
 | `mcms.metal.pace` | `true` | with vsync off, present only the last frame that makes each refresh |

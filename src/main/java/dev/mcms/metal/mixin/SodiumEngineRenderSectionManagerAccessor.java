@@ -11,6 +11,7 @@ import net.caffeinemc.mods.sodium.client.render.chunk.compile.executor.ChunkJobR
 import net.caffeinemc.mods.sodium.client.render.chunk.lists.DeferredTaskList;
 import net.caffeinemc.mods.sodium.client.render.chunk.storage.SectionStorage;
 import net.caffeinemc.mods.sodium.client.render.chunk.tree.RemovableMultiForest;
+import net.minecraft.client.multiplayer.ClientLevel;
 import org.spongepowered.asm.mixin.Mixin;
 import org.spongepowered.asm.mixin.gen.Accessor;
 import org.spongepowered.asm.mixin.gen.Invoker;
@@ -24,6 +25,8 @@ import org.spongepowered.asm.mixin.gen.Invoker;
  * <li>{@code frame}: {@code I}</li>
  * <li>{@code renderDistance}: {@code I} (chunks; Sodium's {@code getRenderDistance} is this times 16, in blocks)</li>
  * <li>{@code renderSections}: {@code Lnet/caffeinemc/mods/sodium/client/render/chunk/storage/SectionStorage;}</li>
+ * <li>{@code level}: {@code Lnet/minecraft/client/multiplayer/ClientLevel;} (the occlusion grid's vertical bounds, ADR 0011;
+ * checked identical on all three allowed releases, 2026-11-30)</li>
  * <li>{@code taskLists}: {@code Lnet/caffeinemc/mods/sodium/client/render/chunk/lists/DeferredTaskList;} (the camera's deferred
  * builds; null before the first cull)</li>
  * <li>{@code averageFrameDuration}: {@code J} (nanoseconds)</li>
@@ -47,6 +50,13 @@ public interface SodiumEngineRenderSectionManagerAccessor {
 
 	@Accessor("renderSections")
 	SectionStorage mcmsMetal$renderSections();
+
+	/**
+	 * The level the manager renders ({@code ClientLevel}), whose section bounds clip the light's occlusion grid (ADR 0011).
+	 * Identical on Sodium 0.9.3-beta.1, 0.9.3-beta.5 and 0.9.3 (javap, 2026-11-30).
+	 */
+	@Accessor("level")
+	ClientLevel mcmsMetal$level();
 
 	@Accessor("taskLists")
 	DeferredTaskList mcmsMetal$taskLists();

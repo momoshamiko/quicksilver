@@ -15,6 +15,8 @@
 // of -Dmcms.metal.colorspace (bits 16-17), and mc_layer_colorspace_report says what the layer, its window and the screen use.
 // 2026-10-18 (ADR 0002, the settings page): mc_layer_colorspace sets the tag (mc_layer_configure calls it, and the page's Colors
 // row re-tags the live layer with it), and mc_layer_hud shows or hides Apple's Metal Performance HUD on the layer.
+// 2026-12-04: mc_r_depth_clear added (sub-rectangle depth clear in place via foldDepthClear), and mc_clear_rect handles integer
+// colour formats and skips empty rectangles without ending open encoders.
 // Thin C surface over Metal for the Java backend (called through java.lang.foreign).
 // Objects cross the boundary as retained pointers; Java owns them and hands them back to mc_release.
 // Built without ARC so ownership is explicit. Hot encoder calls allocate nothing, so they need no autorelease pool.
@@ -58,7 +60,9 @@ static NSString *presentSource = @
 	"  float2 p = float2((id << 1) & 2, id & 2);\n"
 	"  return float4(p * 2.0 - 1.0, c.depth, 1.0);\n"
 	"}\n"
-	"fragment float4 clear_fs(constant Clear &c [[buffer(0)]]) { return c.color; }\n";
+	"fragment float4 clear_fs(constant Clear &c [[buffer(0)]]) { return c.color; }\n"
+	"fragment uint4 clear_fs_uint(constant Clear &c [[buffer(0)]]) { return uint4(max(c.color, 0.0)); }\n"
+	"fragment int4 clear_fs_sint(constant Clear &c [[buffer(0)]]) { return int4(c.color); }\n";
 
 Ctx *mc_create(char *name, int nameCap, char *err, int errCap) {
 	@autoreleasepool {
@@ -1544,9 +1548,14 @@ static void foldKeep(Enc *enc, id<MTLRenderPipelineState> pso) {
 	foldUsed++;
 }
 
-// Clears the open encoder's depth attachment in place with a depth-only full-screen triangle: cheaper than ending the encoder,
-// which would store every attachment and load them all back for the next pass.
-static void foldDepthClear(Enc *enc, float depthValue, int width, int height) {
+static MTLScissorRect clampScissor(int x, int y, int w, int h, int maxW, int maxH);
+
+// Clears the open encoder's depth attachment in place within (x, y, w, h) with a depth-only full-screen triangle: cheaper than
+// ending the encoder, which would store every attachment and load them all back for the next pass.
+static void foldDepthClear(Enc *enc, float depthValue, int x, int y, int w, int h) {
+	if (!enc->render || !enc->depth) return;
+	MTLScissorRect sc = clampScissor(x, y, w, h, enc->width, enc->height);
+	if (sc.width == 0 || sc.height == 0) return;
 	Ctx *ctx = enc->ctx;
 	enc->tlDepthWritten = 1;
 	@autoreleasepool {
@@ -1578,14 +1587,16 @@ static void foldDepthClear(Enc *enc, float depthValue, int width, int height) {
 		[enc->render setCullMode:MTLCullModeNone];
 		[enc->render setTriangleFillMode:MTLTriangleFillModeFill];
 		[enc->render setDepthBias:0 slopeScale:0 clamp:0];
-		int sw = width > 0 ? width : 0, sh = height > 0 ? height : 0;
-		if (enc->width > 0 && sw > enc->width) sw = enc->width;
-		if (enc->height > 0 && sh > enc->height) sh = enc->height;
-		[enc->render setScissorRect:(MTLScissorRect) {0, 0, (NSUInteger) sw, (NSUInteger) sh}];
+		[enc->render setScissorRect:sc];
 		[enc->render setVertexBytes:&c length:sizeof c atIndex:0];
 		[enc->render drawPrimitives:MTLPrimitiveTypeTriangle vertexStart:0 vertexCount:3];
 	}
 	enc->dead &= ~DEAD_DEPTH;
+}
+
+// Clears a sub-rectangle of the open render encoder's depth attachment in place (render passes whose RenderArea is smaller than the target).
+void mc_r_depth_clear(Enc *enc, float depthValue, int x, int y, int w, int h) {
+	foldDepthClear(enc, depthValue, x, y, w, h);
 }
 
 // Opens `render` on rp (with the profiling timestamps, while profiling) at enc's viewport size.
@@ -1719,7 +1730,7 @@ static MTLRenderPassDescriptor *keptPass(Enc *enc, int count, id<MTLTexture> con
 
 /*
  * Starts a render pass. colors: `count` texture pointers (NULL = unused slot); clears: per color {doClear, r, g, b, a} as floats.
- * Region clears are expressed as a pass that loads, so partial clears go through mc_r_clear_rect.
+ * Region clears are expressed as a pass that loads, so partial clears go through mc_clear_rect (colour) or mc_r_depth_clear (depth in place).
  * Returns 0 when it opened a new encoder, 1 when the pass continues the open one (same attachments, nothing to clear),
  * 2 when it continues it after clearing depth in place.
  * Bit 16 (added 2026-11-14 for the draw log): the call ended an open render encoder first (a new encoder begins); the
@@ -1733,7 +1744,7 @@ int mc_render_begin(Enc *enc, int count, id<MTLTexture> const *colors, const flo
 	endBlit(enc);
 	if (sameTargets(enc, count, colors, clears, depth)) {
 		if (!clearDepth || !depth) return 1;
-		foldDepthClear(enc, depthValue, width, height);
+		foldDepthClear(enc, depthValue, 0, 0, width, height);
 		return 2;
 	}
 	int endedOpen = enc->render != nil;
@@ -2114,11 +2125,37 @@ void mc_r_debug_push(Enc *enc, const char *label) {
 
 void mc_r_debug_pop(Enc *enc) { [enc->render popDebugGroup]; }
 
+static NSString *clearFragmentName(MTLPixelFormat fmt) {
+	switch (fmt) {
+		case MTLPixelFormatR8Uint: case MTLPixelFormatR16Uint:
+		case MTLPixelFormatRG8Uint: case MTLPixelFormatR32Uint:
+		case MTLPixelFormatRG16Uint: case MTLPixelFormatRGBA8Uint:
+		case MTLPixelFormatRGB10A2Uint: case MTLPixelFormatRG32Uint:
+		case MTLPixelFormatRGBA16Uint: case MTLPixelFormatRGBA32Uint:
+			return @"clear_fs_uint";
+		case MTLPixelFormatR8Sint: case MTLPixelFormatR16Sint:
+		case MTLPixelFormatRG8Sint: case MTLPixelFormatR32Sint:
+		case MTLPixelFormatRG16Sint: case MTLPixelFormatRGBA8Sint:
+		case MTLPixelFormatRG32Sint: case MTLPixelFormatRGBA16Sint:
+		case MTLPixelFormatRGBA32Sint:
+			return @"clear_fs_sint";
+		default:
+			return @"clear_fs";
+	}
+}
+
 // Clears part of a color and/or depth texture by drawing a scissored full-screen triangle (Metal can only clear whole attachments).
 // depth < 0 leaves the depth texture untouched.
 void mc_clear_rect(Enc *enc, id<MTLTexture> color, id<MTLTexture> depthTex, float r, float g, float b, float a, float depth,
 	int x, int y, int w, int h, int mip) {
 	if (!color && !depthTex) return;
+	id<MTLTexture> ref = color ? color : depthTex;
+	int maxW = (int) (ref.width >> (mip > 0 ? mip : 0));
+	int maxH = (int) (ref.height >> (mip > 0 ? mip : 0));
+	if (maxW < 1) maxW = 1;
+	if (maxH < 1) maxH = 1;
+	MTLScissorRect sc = clampScissor(x, y, w, h, maxW, maxH);
+	if (sc.width == 0 || sc.height == 0) return;
 	endBlit(enc);
 	endRender(enc);
 	Ctx *ctx = enc->ctx;
@@ -2128,7 +2165,7 @@ void mc_clear_rect(Enc *enc, id<MTLTexture> color, id<MTLTexture> depthTex, floa
 		if (!pso) {
 			MTLRenderPipelineDescriptor *pd = [[MTLRenderPipelineDescriptor new] autorelease];
 			pd.vertexFunction = [[ctx->builtins newFunctionWithName:@"clear_vs"] autorelease];
-			pd.fragmentFunction = color ? [[ctx->builtins newFunctionWithName:@"clear_fs"] autorelease] : nil;
+			pd.fragmentFunction = color ? [[ctx->builtins newFunctionWithName:clearFragmentName(color.pixelFormat)] autorelease] : nil;
 			if (color) pd.colorAttachments[0].pixelFormat = color.pixelFormat;
 			if (depthTex) pd.depthAttachmentPixelFormat = depthTex.pixelFormat;
 			pso = [ctx->device newRenderPipelineStateWithDescriptor:pd error:nil];
@@ -2136,13 +2173,6 @@ void mc_clear_rect(Enc *enc, id<MTLTexture> color, id<MTLTexture> depthTex, floa
 			ctx->clearPipelines[key] = pso;
 			[pso release];
 		}
-		id<MTLTexture> ref = color ? color : depthTex;
-		int maxW = (int) (ref.width >> (mip > 0 ? mip : 0));
-		int maxH = (int) (ref.height >> (mip > 0 ? mip : 0));
-		if (maxW < 1) maxW = 1;
-		if (maxH < 1) maxH = 1;
-		MTLScissorRect sc = clampScissor(x, y, w, h, maxW, maxH);
-		if (sc.width == 0 || sc.height == 0) return;
 		MTLRenderPassDescriptor *rp = [MTLRenderPassDescriptor renderPassDescriptor];
 		if (color) {
 			rp.colorAttachments[0].texture = color;

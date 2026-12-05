@@ -29,6 +29,8 @@ import net.caffeinemc.mods.sodium.client.util.FogParameters;
 import net.caffeinemc.mods.sodium.client.util.iterator.ByteIterator;
 import net.minecraft.world.level.block.entity.BlockEntity;
 import org.jspecify.annotations.Nullable;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
 import org.joml.Matrix4fc;
 import org.joml.Vector3d;
 
@@ -47,7 +49,11 @@ import dev.mcms.shaders.runtime.shadow.ShadowCamera;
  * some of them, so Sodium never builds them on its own). They are submitted after the traversal through Sodium's own path
  * ({@link LightInitialBuilds}, javap 2026-11-14), within the camera's idle time and a budget: E6-B2.
  *
- * <p>The build is frustum and render distance only: no occlusion graph. The frustum is the light's, and with
+ * <p>The build is the light's frustum and render distance, the caster cull, and (ADR 0011) a directional shadow occlusion
+ * grid: {@link ShadowOcclusion} sweeps Sodium's per-section visibility graph along the light's travel direction and leaves
+ * out the sections the light cannot reach, so their draws, their first builds and their block entities are all skipped. The
+ * grid is built only when the pack's own culls allow it (see {@link #attach(ShadowCamera, boolean)}) and never turns a failed
+ * fill into a failed shadow step. The frustum is the light's, and with
  * {@code shadow.culling} on it also leaves out the casters that cannot shade the camera's view ({@link CasterFrustum}). It
  * uses Sodium's ordinary
  * {@link VisibleChunkCollector} (the camera's own build path, javap 26.3 beta.1 and beta.5: the collector's
@@ -79,6 +85,8 @@ public final class ShadowTerrain {
 	 */
 	public static final float LIST_MARGIN = 16f;
 
+	private static final Logger LOG = LoggerFactory.getLogger("Quicksilver");
+
 	private static final ShadowTerrain INSTANCE = new ShadowTerrain();
 
 	/** The light's list of each region, keyed by the region object. */
@@ -87,6 +95,8 @@ public final class ShadowTerrain {
 	private @Nullable Object listOwner;
 
 	private @Nullable ShadowCamera camera;
+	/** Whether the set's own gate allows the occlusion cull (see {@link #attach(ShadowCamera, boolean)}). */
+	private boolean occlusionAllowed;
 	private boolean building;
 
 	private @Nullable SortedRenderLists sorted;
@@ -106,6 +116,10 @@ public final class ShadowTerrain {
 	private final LightInitialBuilds initialBuilds = new LightInitialBuilds();
 	/** The cull of casters that cannot shade the view, set before each traversal that uses it (see {@link #build}). */
 	private final CasterCull casters = new CasterCull();
+	/** The light's shadow occlusion grid and its filter visitor (ADR 0011); inactive until a build turns it on. */
+	private final ShadowOcclusion occlusion = new ShadowOcclusion();
+	/** Set when the occlusion fill threw: the cull stays off for the rest of the set (reset by {@link #attach} and {@link #detach}). */
+	private boolean occlusionFailed;
 
 	private ShadowTerrain() {
 	}
@@ -153,7 +167,19 @@ public final class ShadowTerrain {
 	 * attached camera {@link #build} does nothing: the engine is inert while no set with shadows is active.
 	 */
 	public void attach(ShadowCamera camera) {
+		this.attach(camera, false);
+	}
+
+	/**
+	 * As {@link #attach(ShadowCamera)}, with the set's shadow occlusion gate (ADR 0011 rule 1): {@code shadow.culling} is
+	 * {@code TRUE}, the pack sets no {@code voxelizeLightBlocks}, and no shadow-stage program writes an image or storage
+	 * buffer.
+	 */
+	public void attach(ShadowCamera camera, boolean allowOcclusion) {
 		this.camera = camera;
+		this.occlusionAllowed = allowOcclusion;
+		this.occlusionFailed = false;
+		this.occlusion.deactivate();
 		this.initialBuilds.reset();
 	}
 
@@ -188,6 +214,9 @@ public final class ShadowTerrain {
 		this.transform = null;
 		this.regions = null;
 		this.prepared = false;
+		this.occlusionAllowed = false;
+		this.occlusionFailed = false;
+		this.occlusion.deactivate();
 		this.initialBuilds.reset();
 		unbindDraw();
 	}
@@ -215,11 +244,15 @@ public final class ShadowTerrain {
 	 * @param cameraZ       the camera's world Z
 	 * @param cameraClip    the camera's clip matrix from camera-relative world space ({@code setupTerrain}'s position
 	 *                      matrix: the game frustum's projection times its rotation-only model view)
+	 * @param minSectionY   the level's first section Y ({@code ClientLevel.getMinSectionY}; 1 with no level)
+	 * @param maxSectionY   the level's last section Y (0 with no level)
+	 * @param graph         the section graph's handle ({@link ShadowSectionGraphVersion}); a kept occlusion build registers
+	 *                      its grid as the handle's box and keys the cache on the in-box count
 	 * @param port          Sodium's camera state and submission for the first builds of this build
 	 */
 	public void build(RemovableMultiForest tree, RenderRegionManager regions, SectionStorage sections, int frame,
 			float searchDistance, double cameraX, double cameraY, double cameraZ, Matrix4fc cameraClip,
-			LightInitialBuilds.Port port) {
+			int minSectionY, int maxSectionY, ShadowSectionGraphVersion graph, LightInitialBuilds.Port port) {
 		ShadowCamera cam = this.camera;
 		if (cam == null) {
 			return;
@@ -227,10 +260,12 @@ public final class ShadowTerrain {
 		Frustum frustum = new LightFrustum(cam.viewProjection(), LIST_MARGIN);
 		ShadowCamera.Settings settings = cam.settings();
 		if (settings.culling() != ShaderProperties.ShadowCulling.FALSE && settings.fovDegrees() <= 0f) {
-			// The light's view Z axis (row 2 of its rotation) points toward the light.
+			// The light's view Z axis (row 2 of its rotation) points toward the light. The map-view check
+			// (-Dmcms.shaders.shadowCasterCull=false) turns the cull off so the shadow map can be compared in isolation.
 			Matrix4fc light = cam.modelView();
 			float keep = settings.culling() == ShaderProperties.ShadowCulling.REVERSED ? settings.voxelDistance() : -1f;
-			if (this.casters.set(cameraClip, light.m02(), light.m12(), light.m22(), keep)) {
+			if (casterCullEnabled()
+				&& this.casters.set(cameraClip, light.m02(), light.m12(), light.m22(), keep)) {
 				frustum = new CasterFrustum(frustum, this.casters);
 			}
 		}
@@ -238,8 +273,13 @@ public final class ShadowTerrain {
 		float distance = cam.cullRadius() >= 0f ? Math.min(cam.cullRadius(), searchDistance) : searchDistance;
 		pruneRegions(regions, regions.getLoadedRegions());
 		this.regions = regions;
+		// The shadow occlusion grid (ADR 0011): its own guard, so a bug in it can never trip Engine.shadowListFailed.
+		buildOcclusion(cam, sections, graph, minSectionY, maxSectionY, cameraX, cameraY, cameraZ);
 		VisibleChunkCollector collector = new VisibleChunkCollector(regions, frame);
 		CoordinateSectionVisitor visitor = this.initialBuilds.begin(collector, sections, port);
+		if (this.occlusion.active()) {
+			visitor = this.occlusion.filter(visitor);
+		}
 		setBuilding(true);
 		try {
 			tree.prepareForTraversal();
@@ -251,6 +291,43 @@ public final class ShadowTerrain {
 			setBuilding(false);
 		}
 		this.initialBuilds.end(port);
+	}
+
+	/** Whether the occlusion cull is off for the rest of the set after a failed fill (tests and diagnostics). */
+	boolean occlusionFailed() {
+		return this.occlusionFailed;
+	}
+
+	/** Whether the last occlusion build is active (tests and diagnostics). */
+	boolean occlusionActive() {
+		return this.occlusion.active();
+	}
+
+	/** Whether the caster cull runs ({@code -Dmcms.shaders.shadowCasterCull}, default on; off for the map-view check). */
+	static boolean casterCullEnabled() {
+		return !"false".equals(System.getProperty("mcms.shaders.shadowCasterCull"));
+	}
+
+	/**
+	 * Builds the light's occlusion grid. A throw is logged once and turns the cull off for the rest of the set; the light's
+	 * list is built without it, as before ADR 0011. Package-private so a test can drive the guard with a throwing storage
+	 * (a full {@link #build} needs a GPU renderer and a Sodium traversal).
+	 */
+	void buildOcclusion(ShadowCamera cam, SectionStorage sections, ShadowSectionGraphVersion graph, int minSectionY,
+			int maxSectionY, double cameraX, double cameraY, double cameraZ) {
+		if (this.occlusionFailed || !this.occlusionAllowed) {
+			this.occlusion.deactivate();
+			return;
+		}
+		try {
+			this.occlusion.build(cam, this.occlusionAllowed, sections, graph, minSectionY, maxSectionY, cameraX, cameraY,
+				cameraZ);
+		} catch (Throwable t) {
+			this.occlusionFailed = true;
+			this.occlusion.deactivate();
+			LOG.error("[mcms-shaders] the shadow occlusion fill failed; the light's list keeps every caster for the rest of"
+				+ " the set", t);
+		}
 	}
 
 	/**
