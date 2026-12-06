@@ -143,9 +143,18 @@ final class MixinAuditTest {
 		Classes classes = new Classes(MixinAuditTest.class.getClassLoader());
 		List<String> problems = new ArrayList<>();
 		for (String name : registered()) {
+			if (name.startsWith("DistantHorizons")
+					&& !McmsMetalMixinPlugin.mixinApplies(name, "0.9.3", "3.3.4", true, true, true)) {
+				continue;
+			}
 			problems.addAll(auditMixin(classes, name));
 		}
 		assertNoProblems(problems);
+	}
+
+	@Test
+	void theSodiumMixinsFollowTheRulesAgainstSodium094Beta3() throws IOException {
+		auditSodiumPass("mcms.audit.sodium094Beta3", "0.9.4-beta.3");
 	}
 
 	@Test
@@ -156,6 +165,35 @@ final class MixinAuditTest {
 	@Test
 	void theSodiumMixinsFollowTheRulesAgainstSodiumBeta1() throws IOException {
 		auditSodiumPass("mcms.audit.sodiumBeta1", "beta.1");
+	}
+
+	@Test
+	void distantHorizonsMixinsFollowTheRulesAgainstDh340() throws IOException {
+		String paths = System.getProperty("mcms.audit.dh340");
+		if (paths == null) {
+			throw new IllegalStateException("the DH 3.4.0 classpath comes from build.gradle: run the audit with Gradle");
+		}
+		try (URLClassLoader loader = new URLClassLoader(urls(paths), ClassLoader.getPlatformClassLoader())) {
+			Classes classes = new Classes(loader);
+			List<String> problems = new ArrayList<>();
+			Set<String> audited = new TreeSet<>();
+			for (String name : registered()) {
+				if (name.startsWith("DistantHorizons")
+						&& McmsMetalMixinPlugin.mixinApplies(name, "0.9.3", "3.4.0", true, true, true)) {
+					audited.add(name);
+					problems.addAll(auditMixin(classes, name));
+				}
+			}
+			assertTrue(audited.contains("DistantHorizonsRenderApiMixin"),
+				"DH 3.4.0 audit must cover DistantHorizonsRenderApiMixin");
+			assertTrue(audited.contains("DistantHorizons34TerrainRenderMixin"),
+				"DH 3.4.0 audit must cover DistantHorizons34TerrainRenderMixin");
+			assertTrue(!audited.contains("DistantHorizonsTerrainRenderMixin"),
+				"DH 3.3.4 terrain render mixin must not apply on DH 3.4.0");
+			assertTrue(audited.size() >= 7,
+				"DH 3.4.0 audit expected at least 7 DH mixins, audited: " + audited);
+			assertNoProblems(problems);
+		}
 	}
 
 	private void auditSodiumPass(String prop, String label) throws IOException {

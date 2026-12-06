@@ -60,6 +60,15 @@ public final class MetalSupport {
 	}
 
 	/**
+	 * Whether a Distant Horizons {@code String.equalsIgnoreCase(expectedApi)} check in
+	 * {@code MinecraftRenderWrapper.getMcRenderingApi()} should match on Metal: keeps {@code original} as-is, and treats
+	 * {@code "Metal"} as matching only the {@code "Vulkan"} check (not {@code "OpenGL"}, which DH 3.4.0 checks first).
+	 */
+	public static boolean metalMatchesVulkanCheck(boolean original, @Nullable String backendName, @Nullable String expectedApi) {
+		return original || ("Metal".equals(backendName) && "Vulkan".equalsIgnoreCase(expectedApi));
+	}
+
+	/**
 	 * Whether Metal is enabled at mixin-preparation time, before {@link QuicksilverSettings#onPreLaunch()} has loaded
 	 * {@code quicksilver.properties} into system properties: a {@code -Dmcms.metal} launch flag wins; otherwise the
 	 * file's {@code metal=} entry decides (missing or unreadable defaults to true). Touches no Minecraft classes.

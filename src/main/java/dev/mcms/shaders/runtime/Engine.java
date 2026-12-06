@@ -74,6 +74,8 @@ import java.util.Set;
 import java.util.function.BiFunction;
 import java.util.function.BooleanSupplier;
 import java.util.function.Consumer;
+import java.util.function.Predicate;
+import java.util.function.Supplier;
 import java.util.Properties;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.ConcurrentHashMap;
@@ -164,8 +166,20 @@ public final class Engine {
 	private Consumer<DimensionSet> releaser = Engine::releaseSet;
 	/** Makes the engine's copy pipeline for a target format (0 when refused); tests replace it to refuse one. */
 	private BiFunction<Long, Integer, Long> copyPipelines = Engine::copyPipeline;
+	/** Displays a failure toast on the render thread (tests replace it to capture calls without Minecraft's GUI). */
+	@FunctionalInterface
+	interface ToastDisplay {
+		void show(Minecraft mc, @Nullable String pack, @Nullable String reason);
+	}
+
 	/** Whether the render device a pending set was compiled for still exists (tests replace it: no device in a JVM). */
 	private BooleanSupplier deviceReady = () -> backend() != null;
+	/** Displays a failure toast; tests replace it without Minecraft's GUI. */
+	private ToastDisplay toastDisplay = FailureToast::show;
+	/** Whether the game is ready to show a failure toast; tests replace it without a Minecraft instance. */
+	private Predicate<@Nullable Minecraft> toastReady = FailureToast::ready;
+	/** Checks Sodium's allow-list and globals block before a load; tests replace it without FabricLoader. */
+	private Supplier<@Nullable String> sodiumRefusalCheck = Engine::sodiumRefusal;
 	/** The folder of the set the foreground waits for; its loads land in {@link #pendingSet}, the others in ready. */
 	volatile @Nullable String foregroundFolder;
 	private volatile State state = State.OFF;
@@ -349,6 +363,28 @@ public final class Engine {
 		this.deviceReady = () -> backend() != null;
 	}
 
+	/** Replaces the failure-toast display and readiness gate (tests run without Minecraft's GUI). */
+	void setToastForTest(ToastDisplay display, Predicate<@Nullable Minecraft> ready) {
+		this.toastDisplay = display;
+		this.toastReady = ready;
+	}
+
+	/** Restores the default failure-toast display and readiness gate. */
+	void restoreToastForTest() {
+		this.toastDisplay = FailureToast::show;
+		this.toastReady = FailureToast::ready;
+	}
+
+	/** Replaces the pre-load Sodium refusal check (tests run without FabricLoader). */
+	void setSodiumRefusalForTest(Supplier<@Nullable String> check) {
+		this.sodiumRefusalCheck = check;
+	}
+
+	/** Restores the default pre-load Sodium refusal check. */
+	void restoreSodiumRefusalForTest() {
+		this.sodiumRefusalCheck = Engine::sodiumRefusal;
+	}
+
 	/**
 	 * Test seam: the engine as an install leaves it, active with this pack's model and no device (the clouds decision reads
 	 * the state and the model; {@link #shutdown} turns it off again).
@@ -463,16 +499,16 @@ public final class Engine {
 			this.packName = pack;
 		}
 		if (this.state == State.FAILED) {
-			if (!this.failureToastShown) {
-				this.failureToastShown = true;  // one toast per failed load (E8; the toast E3 deferred)
-				FailureToast.show(mc, this.packName, this.failureReason);
+			if (!this.failureToastShown && this.toastReady.test(mc)) {
+				this.failureToastShown = true;  // one toast per failed load, once initial load finishes and no overlay covers it
+				this.toastDisplay.show(mc, this.packName, this.failureReason);
 			}
 			releaseAfterFailure();
 			return;
 		}
 		// The surface is built only where a load, a switch or a pending set needs it (D2: no record per frame).
 		if (this.state == State.OFF) {
-			String refusal = sodiumRefusal();
+			String refusal = this.sodiumRefusalCheck.get();
 			if (refusal != null) {
 				fail(refusal);  // one ERROR for the set's load (ADR 0007): the vanilla picture shows
 				LOG.error("[mcms-shaders] {} (the vanilla picture shows)", refusal);

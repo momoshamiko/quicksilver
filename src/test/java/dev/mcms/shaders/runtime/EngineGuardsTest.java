@@ -39,12 +39,16 @@ class EngineGuardsTest {
 	void anAllowedReleaseWithAGoodGlobalsBlockMayLoad() {
 		assertNull(Engine.sodiumRefusal("0.9.3-beta.1", null));
 		assertNull(Engine.sodiumRefusal("0.9.3-beta.5", null));
+		assertNull(Engine.sodiumRefusal("0.9.3", null));
+		assertNull(Engine.sodiumRefusal("0.9.4-beta.3", null));
 	}
 
 	@Test
 	void theBuildPartOfTheReleaseWordDoesNotDecide() {
 		assertNull(Engine.sodiumRefusal("0.9.3-beta.1+mc26.3", null));
+		assertNull(Engine.sodiumRefusal("0.9.4-beta.3+mc26.3", null));
 		assertNotNull(Engine.sodiumRefusal("0.9.3-beta.4+mc26.3", null));
+		assertNotNull(Engine.sodiumRefusal("0.9.4-beta.2+mc26.3", null));
 	}
 
 	@Test

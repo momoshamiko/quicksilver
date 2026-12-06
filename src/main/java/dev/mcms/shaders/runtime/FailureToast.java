@@ -21,6 +21,20 @@ final class FailureToast {
 	/** The longest reason a toast shows; the pack screen and the log hold the rest. */
 	private static final int MAX_REASON = 160;
 
+	/**
+	 * Whether a failure toast may be shown now: the initial game load has finished (so {@code LanguageManager} has applied
+	 * Quicksilver's language file before {@code SystemToast.addOrUpdate} splits the title with {@code Font.split}) and no
+	 * overlay covers the screen (so the toast's 10-second timer does not tick down unseen).
+	 */
+	static boolean ready(boolean gameLoadFinished, boolean overlayOpen) {
+		return gameLoadFinished && !overlayOpen;
+	}
+
+	/** Whether {@code mc} is ready to show a failure toast on this frame ({@link #ready(boolean, boolean)}). */
+	static boolean ready(@Nullable Minecraft mc) {
+		return mc != null && mc.gui != null && ready(mc.isGameLoadFinished(), mc.gui.overlay() != null);
+	}
+
 	/** Render thread (the frame-start hook). */
 	static void show(Minecraft mc, @Nullable String pack, @Nullable String reason) {
 		Component title = Component.translatable("quicksilver.shaders.toast.failed", pack != null ? pack : "");

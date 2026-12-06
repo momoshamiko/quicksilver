@@ -30,6 +30,15 @@ class SodiumVisibilityParityTest {
 	}
 
 	@Test
+	void release094Beta3CarriesTheSameSurface() throws Exception {
+		String jar = System.getProperty("mcms.test.sodium.094beta3");
+		assumeTrue(jar != null, "the 0.9.4-beta.3 jar path was not set");
+		try (ChildFirst loader = new ChildFirst("sodium-094beta3", new URL[] {new File(jar).toURI().toURL()})) {
+			assertSurface(loader, "0.9.4-beta.3");
+		}
+	}
+
+	@Test
 	void beta5CarriesTheSameSurface() throws Exception {
 		String jar = System.getProperty("mcms.test.sodium.beta5");
 		assumeTrue(jar != null, "the beta.5 jar path was not set");

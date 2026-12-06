@@ -43,14 +43,18 @@ class DistantVerticesTest {
 	@Test
 	void recordIsSixteenBytesWithTheDhOffsets() {
 		assertEquals(16, DistantVertices.STRIDE);
+		assertEquals(24, DistantVertices.STRIDE_24);
 		assertEquals(0, DistantVertices.OFFSET_POSITION);
 		assertEquals(6, DistantVertices.OFFSET_META);
 		assertEquals(8, DistantVertices.OFFSET_COLOUR);
 		assertEquals(12, DistantVertices.OFFSET_MATERIAL);
 		assertEquals(13, DistantVertices.OFFSET_DIRECTION);
 		assertEquals(14, DistantVertices.OFFSET_TILE);
-		// The members tile the record: 3 shorts, meta, 4 colour bytes, material, direction, tile.
+		assertEquals(16, DistantVertices.OFFSET_OFFSET_DATA);
+		assertEquals(20, DistantVertices.OFFSET_UV_NORMAL);
+		// The members tile the record: 3 shorts, meta, 4 colour bytes, material, direction, tile; DH 3.4.0 adds offsetData and uvNormal.
 		assertEquals(16, 6 + 2 + 4 + 1 + 1 + 2);
+		assertEquals(24, 16 + 4 + 4);
 	}
 
 	@Test
@@ -76,6 +80,25 @@ class DistantVerticesTest {
 		VertexAttribute texcoord2 = layout.attributes().get(DistantVertices.A_META_TEXCOORD2);
 		assertEquals(Semantic.TEXCOORD2, texcoord2.semantic());
 		assertEquals(6, texcoord2.offset());
+	}
+
+	@Test
+	void layout24AddsOffsetDataAndSignedPositionDecode() {
+		VertexLayout layout = DistantVertices.layout24();
+		assertEquals(7, layout.attributes().size());
+		assertEquals(DistantVertices.layout().attributes().subList(1, 6), layout.attributes().subList(1, 6));
+		VertexAttribute position = layout.attributes().get(DistantVertices.A_POSITION);
+		assertEquals(Semantic.POSITION, position.semantic());
+		assertEquals("ushort3", position.format());
+		assertEquals(0, position.offset());
+		String decode = position.decode();
+		assertTrue(decode.contains("qs_a6.xyz") && decode.contains("256.0"), "reads fractional offsetData.xyz");
+		assertTrue(decode.contains("qs_a6.w") && decode.contains("65536.0"), "wraps signed 16-bit positions");
+		assertTrue(decode.contains("uint(qs_a1)"), "keeps micro-offsets from meta");
+		VertexAttribute offsetData = layout.attributes().get(DistantVertices.A_OFFSET_DATA);
+		assertEquals(Semantic.DH_OFFSET, offsetData.semantic());
+		assertEquals("uchar4", offsetData.format());
+		assertEquals(16, offsetData.offset());
 	}
 
 	@Test

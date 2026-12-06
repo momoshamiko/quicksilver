@@ -139,13 +139,14 @@ public record ProgramRequest(String name, Family family, List<StageSource> stage
 	 * What an attribute carries. The GLSL names it serves are listed by the translator's vertex prologue: the legacy
 	 * names (gl_Vertex, gl_Normal, gl_Color, gl_MultiTexCoord0, gl_MultiTexCoord1, gl_MultiTexCoord2) and the 1.17+ names
 	 * (vaPosition, vaColor, vaUV0, vaUV1, vaUV2, vaNormal) plus the extension attributes (mc_Entity, mc_midTexCoord,
-	 * at_tangent, at_midBlock, at_velocity). Distant Horizons' dhMaterialId is DH_MATERIAL_ID (engine-pack-format.md 17).
-	 * 2026-11-14 (E4): LINE_WIDTH names the outline formats' line-width float (engine-vanilla-frame.md section 2),
+	 * at_tangent, at_midBlock, at_velocity). Distant Horizons' dhMaterialId is DH_MATERIAL_ID (engine-pack-format.md 17),
+	 * and DH 3.4.0's {@code offsetData} attribute (fractional block offsets in {@code xyz} and vertex flags in {@code w}) is
+	 * DH_OFFSET. 2026-11-14 (E4): LINE_WIDTH names the outline formats' line-width float (engine-vanilla-frame.md section 2),
 	 * which the engine's line-widening epilogue reads.
 	 */
 	public enum Semantic {
 		POSITION, COLOR, NORMAL, TEXCOORD0, TEXCOORD2, OVERLAY, LIGHTMAP, ENTITY, MID_TEXCOORD, TANGENT, MID_BLOCK, VELOCITY,
-		DH_MATERIAL_ID, LINE_WIDTH
+		DH_MATERIAL_ID, DH_OFFSET, LINE_WIDTH
 	}
 
 	/**

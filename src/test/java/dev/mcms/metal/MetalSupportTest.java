@@ -63,4 +63,25 @@ class MetalSupportTest {
 		Files.writeString(missing, "shaderPack=\\uZZZZ\nmetal=false\n");
 		assertTrue(MetalSupport.readMetalFromConfig(missing));
 	}
+
+	@Test
+	void metalMatchesOnlyVulkanCheckForDistantHorizons() {
+		// DH 3.4.0 checks equalsIgnoreCase("OpenGL") before equalsIgnoreCase("Vulkan").
+		assertFalse(MetalSupport.metalMatchesVulkanCheck(false, "Metal", "OpenGL"));
+		assertFalse(MetalSupport.metalMatchesVulkanCheck(false, "Metal", "opengl"));
+		assertTrue(MetalSupport.metalMatchesVulkanCheck(false, "Metal", "Vulkan"));
+		assertTrue(MetalSupport.metalMatchesVulkanCheck(false, "Metal", "vulkan"));
+
+		// Original matches are preserved for non-Metal backends.
+		assertTrue(MetalSupport.metalMatchesVulkanCheck(true, "OpenGL", "OpenGL"));
+		assertTrue(MetalSupport.metalMatchesVulkanCheck(true, "Vulkan", "Vulkan"));
+		assertFalse(MetalSupport.metalMatchesVulkanCheck(false, "OpenGL", "Vulkan"));
+		assertFalse(MetalSupport.metalMatchesVulkanCheck(false, "Unknown", "Vulkan"));
+
+		// Null inputs never throw.
+		assertFalse(MetalSupport.metalMatchesVulkanCheck(false, null, "Vulkan"));
+		assertFalse(MetalSupport.metalMatchesVulkanCheck(false, "Metal", null));
+		assertFalse(MetalSupport.metalMatchesVulkanCheck(false, null, null));
+		assertTrue(MetalSupport.metalMatchesVulkanCheck(true, null, null));
+	}
 }

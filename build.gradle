@@ -2,7 +2,7 @@ plugins {
 	id 'net.fabricmc.fabric-loom' version "${loom_version}"
 }
 
-version = '0.2.4'
+version = '0.2.5'
 group = 'dev.mcms'
 
 // The public name (chosen 2026-10-16): the jar is quicksilver-<version>.jar. The Gradle project keeps the folder's name.
@@ -29,14 +29,24 @@ repositories {
 }
 
 configurations {
-	// Secondary Sodium passes of the mixin audit (MixinAuditTest, ADR 0007, ADR 0009). Each jar reaches the test only
-	// through its own classloader, so no test classpath holds two Sodium releases together.
+	// Secondary Sodium and Distant Horizons passes of the mixin audit (MixinAuditTest, ADR 0007, ADR 0009). Each jar reaches
+	// the test only through its own classloader, so no test classpath holds two releases of a target mod together.
+	mixinAuditSodium094Beta3 {
+		canBeResolved = true
+		canBeConsumed = false
+		transitive = false
+	}
 	mixinAuditSodiumBeta5 {
 		canBeResolved = true
 		canBeConsumed = false
 		transitive = false
 	}
 	mixinAuditSodiumBeta1 {
+		canBeResolved = true
+		canBeConsumed = false
+		transitive = false
+	}
+	mixinAuditDh340 {
 		canBeResolved = true
 		canBeConsumed = false
 		transitive = false
@@ -53,9 +63,12 @@ dependencies {
 	// The mixin audit (MixinAuditTest) reads the targets' bytecode from the test classpath; no test starts the game.
 	testImplementation 'maven.modrinth:sodium:tFcTKXDx'
 	testImplementation 'maven.modrinth:distanthorizons:TGgEbP9A'
-	// ADR 0007 / ADR 0009: beta.5 and beta.1 stay in ALLOWED_RELEASES and are verified in isolated classloaders.
-	mixinAuditSodiumBeta5 'maven.modrinth:sodium:v7Lw0h1m' // Sodium 0.9.3-beta.5+mc26.3 (bench/mods.lock.json)
-	mixinAuditSodiumBeta1 'maven.modrinth:sodium:g6ju16VJ' // Sodium 0.9.3-beta.1+mc26.3 (bench/mods.lock.json)
+	// ADR 0007 / ADR 0009: 0.9.4-beta.3, beta.5 and beta.1 are in ALLOWED_RELEASES and are verified in isolated classloaders.
+	mixinAuditSodium094Beta3 'maven.modrinth:sodium:iIO4qf2H' // Sodium 0.9.4-beta.3+mc26.3
+	mixinAuditSodiumBeta5 'maven.modrinth:sodium:v7Lw0h1m'    // Sodium 0.9.3-beta.5+mc26.3 (bench/mods.lock.json)
+	mixinAuditSodiumBeta1 'maven.modrinth:sodium:g6ju16VJ'    // Sodium 0.9.3-beta.1+mc26.3 (bench/mods.lock.json)
+	// Distant Horizons 3.4.0 audit and compile-check pass (MixinAuditTest, checkDhReleases).
+	mixinAuditDh340 'maven.modrinth:distanthorizons:76CRwgQe' // Distant Horizons 3.4.0 for 26.3
 	testImplementation platform('org.junit:junit-bom:6.1.3')
 	testImplementation 'org.junit.jupiter:junit-jupiter'
 	testRuntimeOnly 'org.junit.platform:junit-platform-launcher'
@@ -101,14 +114,16 @@ test {
 		if (!project.hasProperty('gpuTests')) excludeTags 'gpu'
 	}
 	if (project.hasProperty('corpus')) systemProperty 'mcms.test.corpus', file(project.property('corpus')).absolutePath
-	// All three Sodium jars ADR 0007 / ADR 0009 allow, for the terrain tests (globals std140, the adapter lookups, the
-	// encoder differential): 0.9.3 from the compile classpath (the pin), beta.5 and beta.1 from their audit configurations.
+	// All four Sodium jars ADR 0007 / ADR 0009 allow, for the terrain tests (globals std140, the adapter lookups, the
+	// encoder differential): 0.9.3 from the compile classpath (the pin), 0.9.4-beta.3, beta.5 and beta.1 from their audit configs.
 	doFirst {
 		def sodiumJar = { config, id -> config.files.find { it.name.endsWith(".jar") && it.name.contains(id) } }
 		def rel093 = sodiumJar(configurations.compileClasspath, 'tFcTKXDx')
+		def rel094Beta3 = sodiumJar(configurations.mixinAuditSodium094Beta3, 'iIO4qf2H')
 		def beta5 = sodiumJar(configurations.mixinAuditSodiumBeta5, 'v7Lw0h1m')
 		def beta1 = sodiumJar(configurations.mixinAuditSodiumBeta1, 'g6ju16VJ')
 		if (rel093 != null) systemProperty 'mcms.test.sodium.093', rel093.absolutePath
+		if (rel094Beta3 != null) systemProperty 'mcms.test.sodium.094beta3', rel094Beta3.absolutePath
 		if (beta5 != null) systemProperty 'mcms.test.sodium.beta5', beta5.absolutePath
 		if (beta1 != null) systemProperty 'mcms.test.sodium.beta1', beta1.absolutePath
 	}
@@ -118,17 +133,22 @@ test {
 	if (project.hasProperty('corpus') || project.hasProperty('gpuTests')) outputs.upToDateWhen { false }
 	jvmArgs '--enable-native-access=ALL-UNNAMED'
 	maxHeapSize = '2g'
-	// Secondary Sodium audit passes get their own classpaths: the target jar, Minecraft and the mod's classes.
-	inputs.files project.configurations.mixinAuditSodiumBeta5, project.configurations.mixinAuditSodiumBeta1
+	// Secondary audit passes get their own classpaths: the target jar, Minecraft and the mod's classes.
+	inputs.files project.configurations.mixinAuditSodium094Beta3, project.configurations.mixinAuditSodiumBeta5,
+		project.configurations.mixinAuditSodiumBeta1, project.configurations.mixinAuditDh340
 	doFirst { Test t ->
 		def minecraft = project.configurations.testRuntimeClasspath.files.findAll { it.name.startsWith('minecraft-merged-deobf') }
 		if (minecraft.isEmpty()) {
 			throw new GradleException('the Minecraft jar is not on the test classpath')
 		}
+		def paths094Beta3 = project.configurations.mixinAuditSodium094Beta3.files + minecraft + project.sourceSets.main.output.files
 		def pathsBeta5 = project.configurations.mixinAuditSodiumBeta5.files + minecraft + project.sourceSets.main.output.files
 		def pathsBeta1 = project.configurations.mixinAuditSodiumBeta1.files + minecraft + project.sourceSets.main.output.files
+		def pathsDh340 = project.configurations.mixinAuditDh340.files + minecraft + project.sourceSets.main.output.files
+		t.systemProperty 'mcms.audit.sodium094Beta3', paths094Beta3.collect { it.absolutePath }.join(File.pathSeparator)
 		t.systemProperty 'mcms.audit.sodiumBeta5', pathsBeta5.collect { it.absolutePath }.join(File.pathSeparator)
 		t.systemProperty 'mcms.audit.sodiumBeta1', pathsBeta1.collect { it.absolutePath }.join(File.pathSeparator)
+		t.systemProperty 'mcms.audit.dh340', pathsDh340.collect { it.absolutePath }.join(File.pathSeparator)
 	}
 	testLogging {
 		events 'failed', 'skipped'
@@ -195,6 +215,7 @@ tasks.register('checkSodiumReleases') {
 		def mainClasses = sourceSets.main.output.files.findAll { it.isDirectory() }.join(File.pathSeparator)
 		def javac = new File(org.gradle.internal.jvm.Jvm.current().getJavaHome(), 'bin/javac').absolutePath
 		[
+			['0.9.4-beta.3', configurations.mixinAuditSodium094Beta3, 'iIO4qf2H'],
 			['beta.5', configurations.mixinAuditSodiumBeta5, 'v7Lw0h1m'],
 			['beta.1', configurations.mixinAuditSodiumBeta1, 'g6ju16VJ'],
 		].each { label, cfg, id ->
@@ -215,3 +236,39 @@ tasks.register('checkSodiumReleases') {
 	}
 }
 tasks.named('check') { dependsOn 'checkSodiumReleases' }
+
+// Distant Horizons 3.4.0 compile check: the normal compile uses DH 3.3.4 (TGgEbP9A). This task javac-compiles the
+// DH 3.4.0-facing sources against DH 3.4.0 (76CRwgQe) with DH 3.3.4 removed from the classpath, so a DH 3.3.4-only
+// class or method (such as RenderParams) fails the build here instead of in the game.
+tasks.register('checkDhReleases') {
+	dependsOn 'classes'
+	def sources = fileTree('src/main/java') {
+		include 'dev/mcms/metal/distant/**'
+		include 'dev/mcms/shaders/runtime/distant/**'
+		include 'dev/mcms/metal/mixin/DistantHorizons*.java'
+		exclude 'dev/mcms/metal/mixin/DistantHorizonsTerrainRenderMixin.java'
+	}
+	inputs.files sources, configurations.mixinAuditDh340
+	outputs.upToDateWhen { false }
+	doLast {
+		def pinJar = configurations.compileClasspath.files.find { it.name.endsWith('.jar') && it.name.contains('TGgEbP9A') }
+		if (pinJar == null) throw new GradleException('the Distant Horizons 3.3.4 compile jar (TGgEbP9A) is not on compileClasspath')
+		def dh340Jar = configurations.mixinAuditDh340.files.find { it.name.endsWith('.jar') && it.name.contains('76CRwgQe') }
+		if (dh340Jar == null) throw new GradleException('the Distant Horizons 3.4.0 jar (76CRwgQe) is not in mixinAuditDh340')
+		def baseCp = configurations.compileClasspath.files.findAll { it != pinJar }.collect { it.absolutePath }
+		def mainClasses = sourceSets.main.output.files.findAll { it.isDirectory() }.join(File.pathSeparator)
+		def javac = new File(org.gradle.internal.jvm.Jvm.current().getJavaHome(), 'bin/javac').absolutePath
+		def out = layout.buildDirectory.dir('checkDhReleases-3.4.0').get().asFile
+		if (out.exists()) out.deleteDir()
+		out.mkdirs()
+		def cp = [dh340Jar.absolutePath, mainClasses] + baseCp
+		def cmd = [javac, '--release', '25', '-nowarn', '-d', out.absolutePath, '-cp', cp.join(File.pathSeparator)]
+		sources.each { File f -> cmd.add(f.absolutePath) }
+		def result = new ProcessBuilder(cmd).redirectErrorStream(true).start()
+		def text = result.inputStream.text
+		if (result.waitFor() != 0) {
+			throw new GradleException("the Distant Horizons 3.4.0-facing classes do not compile against DH 3.4.0:\n" + text)
+		}
+	}
+}
+tasks.named('check') { dependsOn 'checkDhReleases' }

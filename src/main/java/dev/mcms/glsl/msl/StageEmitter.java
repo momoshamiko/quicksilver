@@ -1141,7 +1141,7 @@ final class StageEmitter {
 	private static int naturalComponents(Semantic semantic) {
 		return switch (semantic) {
 			case POSITION, NORMAL, ENTITY, VELOCITY -> 3;
-			case COLOR, TANGENT, MID_BLOCK -> 4;
+			case COLOR, TANGENT, MID_BLOCK, DH_OFFSET -> 4;
 			case TEXCOORD0, TEXCOORD2, OVERLAY, LIGHTMAP, MID_TEXCOORD -> 2;
 			case DH_MATERIAL_ID, LINE_WIDTH -> 1;
 		};

@@ -28,11 +28,16 @@ class EngineMixinGateTest {
 		assertTrue(McmsMetalMixinPlugin.engineMixinApplies("SodiumEngineStartMixin", "0.9.3-beta.1"));
 		assertTrue(McmsMetalMixinPlugin.engineMixinApplies("SodiumEngineGlobalUniformsMixin", "0.9.3-beta.5"));
 		assertTrue(McmsMetalMixinPlugin.engineMixinApplies("SodiumEngineGlobalUniformsMixin", "0.9.3+mc26.3"));
+		assertTrue(McmsMetalMixinPlugin.engineMixinApplies("SodiumEngineStartMixin", "0.9.4-beta.3"));
+		assertTrue(McmsMetalMixinPlugin.engineMixinApplies("SodiumEngineGlobalUniformsMixin", "0.9.4-beta.3+mc26.3"));
 		assertTrue(McmsMetalMixinPlugin.engineMixinApplies("SodiumEngineStartMixin", "0.9.3-beta.1+mc26.3"),
 			"the build part after + does not decide");
 		assertTrue(McmsMetalMixinPlugin.engineMixinApplies("SodiumEngineSectionGraphVersionMixin", "0.9.3"),
 			"the section graph version hook follows the Sodium allow-list");
+		assertTrue(McmsMetalMixinPlugin.engineMixinApplies("SodiumEngineSectionGraphVersionMixin", "0.9.4-beta.3"));
 		assertTrue(McmsMetalMixinPlugin.engineMixinApplies("SodiumEngineSectionGraphVersionMixin", "0.9.3-beta.1"));
+		assertFalse(McmsMetalMixinPlugin.engineMixinApplies("SodiumEngineSectionGraphVersionMixin", "0.9.4-beta.2"),
+			"an unchecked 0.9.4 prerelease keeps the engine's Sodium hooks off");
 		assertFalse(McmsMetalMixinPlugin.engineMixinApplies("SodiumEngineSectionGraphVersionMixin", "0.10.0"),
 			"an unchecked release keeps the section graph version hook off");
 		assertFalse(McmsMetalMixinPlugin.engineMixinApplies("SodiumEngineStartMixin", "0.9.3-beta.2"),
@@ -52,19 +57,50 @@ class EngineMixinGateTest {
 		for (String name : new String[] {
 			"PreferredGraphicsApiMixin", "SodiumDrawBackendMixin", "SodiumSharedArenaMixin",
 			"EngineGameRendererMixin", "SodiumEngineStartMixin",
-			"DistantHorizonsRenderApiMixin", "DistantHorizonsShadeMixin"
+			"DistantHorizonsRenderApiMixin", "DistantHorizonsShadeMixin",
+			"DistantHorizonsTerrainRenderMixin", "DistantHorizons34TerrainRenderMixin"
 		}) {
 			assertFalse(McmsMetalMixinPlugin.mixinApplies(name, "0.9.3-beta.1", "3.3.4", true, true, false),
-				name + " must not apply when Metal is blocked or disabled");
+				name + " must not apply when Metal is blocked or disabled (DH 3.3.4)");
+			assertFalse(McmsMetalMixinPlugin.mixinApplies(name, "0.9.3", "3.4.0", true, true, false),
+				name + " must not apply when Metal is blocked or disabled (DH 3.4.0)");
 		}
 	}
 
 	@Test
 	void distantHorizonsRenderApiDecoupledFromEngineVersionPin() {
 		assertTrue(McmsMetalMixinPlugin.mixinApplies("DistantHorizonsRenderApiMixin", "0.9.3-beta.1", "3.3.5", true, true, true));
+		assertTrue(McmsMetalMixinPlugin.mixinApplies("DistantHorizonsRenderApiMixin", "0.9.3", "3.5.0", true, true, true));
 		assertFalse(McmsMetalMixinPlugin.mixinApplies("DistantHorizonsRenderApiMixin", "0.9.3-beta.1", null, true, false, true));
+		assertFalse(McmsMetalMixinPlugin.mixinApplies("DistantHorizonsRenderApiMixin", "0.9.3", "3.4.0", true, false, true));
 		assertTrue(McmsMetalMixinPlugin.mixinApplies("DistantHorizonsShadeMixin", "0.9.3-beta.1", "3.3.4+mc26.3", true, true, true));
 		assertFalse(McmsMetalMixinPlugin.mixinApplies("DistantHorizonsShadeMixin", "0.9.3-beta.1", "3.3.5", true, true, true));
+	}
+
+	@Test
+	void distantHorizonsEngineMixinsSelectVersionSpecificTerrainRenderHook() {
+		for (String dh334 : new String[] {"3.3.4", "3.3.4+mc26.3"}) {
+			assertTrue(McmsMetalMixinPlugin.mixinApplies("DistantHorizonsTerrainRenderMixin", "0.9.3", dh334, true, true, true));
+			assertFalse(McmsMetalMixinPlugin.mixinApplies("DistantHorizons34TerrainRenderMixin", "0.9.3", dh334, true, true, true));
+			assertTrue(McmsMetalMixinPlugin.mixinApplies("DistantHorizonsShadeMixin", "0.9.3", dh334, true, true, true));
+			assertTrue(McmsMetalMixinPlugin.mixinApplies("DistantHorizonsRenderApiMixin", "0.9.3", dh334, true, true, true));
+			assertFalse(McmsMetalMixinPlugin.mixinApplies("DistantHorizonsTerrainRenderMixin", "0.9.3", dh334, true, false, true));
+			assertFalse(McmsMetalMixinPlugin.mixinApplies("DistantHorizonsShadeMixin", "0.9.3", dh334, true, false, true));
+		}
+		for (String dh340 : new String[] {"3.4.0", "3.4.0+mc26.3"}) {
+			assertFalse(McmsMetalMixinPlugin.mixinApplies("DistantHorizonsTerrainRenderMixin", "0.9.3", dh340, true, true, true));
+			assertTrue(McmsMetalMixinPlugin.mixinApplies("DistantHorizons34TerrainRenderMixin", "0.9.3", dh340, true, true, true));
+			assertTrue(McmsMetalMixinPlugin.mixinApplies("DistantHorizonsShadeMixin", "0.9.3", dh340, true, true, true));
+			assertTrue(McmsMetalMixinPlugin.mixinApplies("DistantHorizonsRenderApiMixin", "0.9.3", dh340, true, true, true));
+			assertFalse(McmsMetalMixinPlugin.mixinApplies("DistantHorizons34TerrainRenderMixin", "0.9.3", dh340, true, false, true));
+			assertFalse(McmsMetalMixinPlugin.mixinApplies("DistantHorizonsShadeMixin", "0.9.3", dh340, true, false, true));
+		}
+		for (String unsupported : new String[] {"3.3.5", "3.5.0"}) {
+			assertFalse(McmsMetalMixinPlugin.mixinApplies("DistantHorizonsTerrainRenderMixin", "0.9.3", unsupported, true, true, true));
+			assertFalse(McmsMetalMixinPlugin.mixinApplies("DistantHorizons34TerrainRenderMixin", "0.9.3", unsupported, true, true, true));
+			assertFalse(McmsMetalMixinPlugin.mixinApplies("DistantHorizonsShadeMixin", "0.9.3", unsupported, true, true, true));
+			assertTrue(McmsMetalMixinPlugin.mixinApplies("DistantHorizonsRenderApiMixin", "0.9.3", unsupported, true, true, true));
+		}
 	}
 
 	@Test
@@ -82,7 +118,11 @@ class EngineMixinGateTest {
 		assertFalse(McmsMetalMixinPlugin.mixinApplies("SodiumSharedArenaMixin", "0.9.3-beta.1", null, false, false, true),
 			"without Sodium loaded there is no BufferArena to release");
 		assertFalse(McmsMetalMixinPlugin.mixinApplies("SodiumBufferArenaAccessor", "0.9.4", null, true, false, true));
+		assertFalse(McmsMetalMixinPlugin.mixinApplies("SodiumSharedArenaMixin", "0.9.4-beta.3+mc26.3", null, true, false, true));
+		assertFalse(McmsMetalMixinPlugin.mixinApplies("SodiumSingleOwnerArenaMixin", "0.9.4-beta.3", null, true, false, true));
+		assertFalse(McmsMetalMixinPlugin.mixinApplies("SodiumBufferArenaAccessor", "0.9.4-beta.3", null, true, false, true));
 		assertTrue(McmsMetalMixinPlugin.mixinApplies("SodiumDrawBackendMixin", "0.9.3", null, true, false, true));
+		assertTrue(McmsMetalMixinPlugin.mixinApplies("SodiumDrawBackendMixin", "0.9.4-beta.3+mc26.3", null, true, false, true));
 		assertTrue(McmsMetalMixinPlugin.mixinApplies("SodiumDrawBackendMixin", "0.9.4", null, true, false, true));
 	}
 }

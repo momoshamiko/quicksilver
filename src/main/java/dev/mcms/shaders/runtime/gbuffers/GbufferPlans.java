@@ -326,8 +326,8 @@ public final class GbufferPlans implements AutoCloseable {
 	}
 
 	/** The Sodium formats the engine plans Sodium's own terrain pipelines for (every registered format but Distant Horizons'). */
-	private static List<VertexFormat> sodiumFormats() {
-		return VertexLayoutRegistry.registeredFormats().stream().filter(format -> format != DistantPipelines.FORMAT).toList();
+	static List<VertexFormat> sodiumFormats() {
+		return VertexLayoutRegistry.registeredFormats().stream().filter(format -> !DistantPipelines.isFormat(format)).toList();
 	}
 
 	/**

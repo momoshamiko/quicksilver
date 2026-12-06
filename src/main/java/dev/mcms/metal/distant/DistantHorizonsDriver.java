@@ -3,20 +3,21 @@ package dev.mcms.metal.distant;
 
 import com.mojang.blaze3d.systems.RenderSystem;
 import com.seibel.distanthorizons.api.DhApi;
+import com.seibel.distanthorizons.api.methods.events.sharedParameterObjects.DhApiRenderParam;
 import com.seibel.distanthorizons.common.wrappers.McObjectConverter;
 import com.seibel.distanthorizons.core.api.internal.ClientApi;
 import com.seibel.distanthorizons.core.api.internal.rendering.DhRenderState;
 import com.seibel.distanthorizons.core.config.Config;
-import com.seibel.distanthorizons.core.render.RenderParams;
 import dev.mcms.shaders.runtime.Engine;
 import dev.mcms.shaders.runtime.distant.DistantFrame;
+import org.jspecify.annotations.Nullable;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
 /**
  * The Distant Horizons calls of the shader engine (plan.md E7, "Distant Horizons, as built"). Everything here touches DH's classes, so
- * it runs only while Distant Horizons 3.3.4 runs: the engine calls it only when
- * {@link dev.mcms.shaders.runtime.distant.DistantHorizonsRuntime#active()}, and the mixins that call it are gated to that version
+ * it runs only while Distant Horizons 3.3.4 or 3.4.0 runs: the engine calls it only when
+ * {@link dev.mcms.shaders.runtime.distant.DistantHorizonsRuntime#active()}, and the mixins that call it are gated to those versions
  * ({@code McmsMetalMixinPlugin}).
  *
  * <p>DH's two terrain calls are the vanilla ones, moved by the engine. Vanilla, {@code MixinLevelRenderer.prepareTranslucents}'s head
@@ -106,17 +107,44 @@ public final class DistantHorizonsDriver {
 	}
 
 	/**
-	 * DH's terrain render head (the mixin on {@code BlazeDhTerrainRenderer.render}). Each pass tells the engine which DH pass the render pass
-	 * that follows is, so the redirect picks the phase: the opaque one draws into the DISTANT phase, the transparent one into TRANSLUCENT.
-	 * The opaque pass also hands the engine DH's projection and clip planes for the frame's {@code QsDh} block.
+	 * DH's terrain render head (the mixins on {@code BlazeDhTerrainRenderer.render} for DH 3.3.4 and 3.4.0). Each pass tells
+	 * the engine which DH pass the render pass that follows is, so the redirect picks the phase: the opaque one draws into
+	 * the DISTANT phase, the transparent one into TRANSLUCENT. The opaque pass also hands the engine DH's projection and clip
+	 * planes for the frame's {@code QsDh} block.
 	 */
-	public static void onTerrainRender(RenderParams params, boolean opaque) {
+	public static void onTerrainRender(@Nullable DhApiRenderParam params, boolean opaque) {
+		onTerrainRender(params, opaque, opaque);
+	}
+
+	/**
+	 * DH's terrain render head with explicit projection-update control. On DH 3.4.0, opaque terrain draws in two passes
+	 * per frame ({@code OPAQUE}, then {@code OPAQUE_WITHOUT_SSAO}); passing {@code updateProjection} true only on
+	 * {@code OPAQUE} avoids advancing {@code dhPreviousProjection} twice in the same frame.
+	 */
+	public static void onTerrainRender(@Nullable DhApiRenderParam params, boolean opaque, boolean updateProjection) {
 		Engine engine = Engine.get();
 		engine.distantPass(opaque);
-		if (opaque) {
-			engine.distantProjection(params.apiCopy.dhProjectionMatrix.getValuesAsArray(), params.apiCopy.nearClipPlane,
-				params.apiCopy.farClipPlane, renderDistanceBlocks());
+		if (updateProjection && params != null && params.dhProjectionMatrix != null) {
+			engine.distantProjection(params.dhProjectionMatrix.getValuesAsArray(), params.nearClipPlane,
+				params.farClipPlane, renderDistanceBlocks());
 		}
+	}
+
+	/**
+	 * Whether a DH 3.4.0 {@code EDhApiTerrainRenderPass} argument represents an opaque terrain pass
+	 * ({@code OPAQUE} or {@code OPAQUE_WITHOUT_SSAO}); only {@code TRANSPARENT} is transparent.
+	 */
+	public static boolean isOpaquePass(@Nullable Object pass) {
+		return !(pass instanceof Enum<?> e && "TRANSPARENT".equals(e.name()));
+	}
+
+	/**
+	 * Whether a DH 3.4.0 {@code EDhApiTerrainRenderPass} argument should advance the frame's DH projection
+	 * ({@code OPAQUE} only; {@code OPAQUE_WITHOUT_SSAO} runs later in the same frame and must not overwrite
+	 * {@code dhPreviousProjection}).
+	 */
+	public static boolean updatesProjection(@Nullable Object pass) {
+		return pass instanceof Enum<?> e && "OPAQUE".equals(e.name());
 	}
 
 	/** DH's model position of the draw about to run (the mixin on the event parameter's update, once per draw). */
@@ -125,7 +153,7 @@ public final class DistantHorizonsDriver {
 	}
 
 	/**
-	 * Drops DH's cached render data ({@code IDhApiRenderProxy.clearRenderDataCache}, DH 3.3.4), so DH builds its LOD buffers again: called
+	 * Drops DH's cached render data ({@code IDhApiRenderProxy.clearRenderDataCache}, DH 3.3.4 and 3.4.0), so DH builds its LOD buffers again: called
 	 * when the face shade DH bakes into its colours changes (TerrainEngine.distantFlatShade, DistantHorizonsShadeMixin). It runs at the head
 	 * of Sodium's terrain setup, so DH's refusal or a throw from DH is logged once and the frame goes on.
 	 */

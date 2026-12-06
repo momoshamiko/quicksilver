@@ -22,7 +22,8 @@ import org.jspecify.annotations.Nullable;
 public final class SodiumAdapter {
 
 	/** The releases the engine's Sodium members are checked against (ADR 0007, ADR 0009; javap on every allowed jar). */
-	public static final java.util.List<String> ALLOWED_RELEASES = java.util.List.of("0.9.3-beta.1", "0.9.3-beta.5", "0.9.3");
+	public static final java.util.List<String> ALLOWED_RELEASES = java.util.List.of(
+		"0.9.3-beta.1", "0.9.3-beta.5", "0.9.3", "0.9.4-beta.3");
 
 	/** Public lookup: the members looked up are public, and a cross-loader lookup (the beta.1 jar test)
 	 * resolves their parameter types in the member's own loader, not ours. */
@@ -43,21 +44,21 @@ public final class SodiumAdapter {
 		return version != null && ALLOWED_RELEASES.contains(version.split("\\+", 2)[0]);
 	}
 
-	/** Whether this allowed Sodium release uses the beta.5+/0.9.3 signatures ({@code CameraTransform} and shadow flag). */
+	/** Whether this allowed Sodium release uses the beta.5+/0.9.3/0.9.4-beta.3 signatures ({@code CameraTransform} and shadow flag). */
 	public static boolean usesCameraOffsetShape(@Nullable String version) {
 		if (version == null) {
 			return false;
 		}
 		String base = version.split("\\+", 2)[0];
-		return "0.9.3-beta.5".equals(base) || "0.9.3".equals(base);
+		return "0.9.3-beta.5".equals(base) || "0.9.3".equals(base) || "0.9.4-beta.3".equals(base);
 	}
 
 	/**
 	 * Whether this Sodium release needs Quicksilver's arena debug-texture leak mixins: the 26.3 builds checked with javap, 0.9.2
 	 * and every 0.9.3 prerelease. Their {@code BufferArena} constructor registers a debug texture that nothing releases; stable
-	 * 0.9.3 closes it in {@code BufferArena.close} (Sodium commit 1d8b33dc, ADR 0009), and 0.9.3 and 0.9.4-beta.1 share that fixed
-	 * code, so they get no workaround. Evidence: results/2026-11-23-arena-bytecode/README.md. The build part after {@code +} is
-	 * ignored; null (no Sodium) gets false.
+	 * 0.9.3 closes it in {@code BufferArena.close} (Sodium commit 1d8b33dc, ADR 0009), and 0.9.3, 0.9.4-beta.1 and 0.9.4-beta.3
+	 * share that fixed code, so they get no workaround. Evidence: results/2026-11-23-arena-bytecode/README.md. The build part
+	 * after {@code +} is ignored; null (no Sodium) gets false.
 	 */
 	public static boolean needsArenaLeakWorkaround(@Nullable String version) {
 		if (version == null) {
@@ -118,8 +119,8 @@ public final class SodiumAdapter {
 	}
 
 	/**
-	 * Calls {@code UniformBufferManager.update} for the bound release. The camera transform is the beta.5+/0.9.3 shape's
-	 * third argument and is ignored on beta.1; null is allowed when the caller has none.
+	 * Calls {@code UniformBufferManager.update} for the bound release. The camera transform is the beta.5+/0.9.3/0.9.4-beta.3
+	 * shape's third argument and is ignored on beta.1; null is allowed when the caller has none.
 	 */
 	public void updateGlobals(Object manager, Object matrices, Object fog, @Nullable Object cameraTransform) {
 		MethodHandle h = this.update;
@@ -139,7 +140,7 @@ public final class SodiumAdapter {
 
 	/**
 	 * Calls {@code RemovableMultiForest.traverse} for the bound release (the E5 shadow list). The boolean is the
-	 * beta.5+/0.9.3 shape's last argument and is ignored on beta.1.
+	 * beta.5+/0.9.3/0.9.4-beta.3 shape's last argument and is ignored on beta.1.
 	 */
 	public void traverseForest(Object forest, Object visitor, Object viewport, float distance, boolean flag) {
 		MethodHandle h = this.traverse;

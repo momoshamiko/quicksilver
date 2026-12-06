@@ -53,6 +53,19 @@ class PluginIsolationTest {
 		}
 	}
 
+	@Test
+	void theDistantRuntimeVersionGateReferencesNoDhOrGameClass() throws IOException {
+		Set<String> referenced = referencedClasses("dev/mcms/shaders/runtime/distant/DistantHorizonsRuntime.class");
+		assertFalse(referenced.isEmpty(), "DistantHorizonsRuntime's references were not read");
+		for (String name : referenced) {
+			for (String prefix : FORBIDDEN_PREFIXES) {
+				assertFalse(name.startsWith(prefix), "DistantHorizonsRuntime must not load " + name);
+			}
+			assertFalse(name.startsWith("com/seibel/distanthorizons/"),
+				"DistantHorizonsRuntime must keep DH references in its lazy Settings nested class: " + name);
+		}
+	}
+
 	/** The internal names of every class the given class's bytecode names (owners, types, class constants). */
 	private static Set<String> referencedClasses(String resource) throws IOException {
 		Set<String> names = new TreeSet<>();

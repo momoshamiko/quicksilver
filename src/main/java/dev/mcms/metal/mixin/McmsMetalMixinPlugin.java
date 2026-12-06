@@ -2,6 +2,7 @@
 package dev.mcms.metal.mixin;
 
 import dev.mcms.metal.MetalSupport;
+import dev.mcms.shaders.runtime.distant.DistantHorizonsRuntime;
 import java.util.List;
 import java.util.Set;
 
@@ -53,7 +54,7 @@ public final class McmsMetalMixinPlugin implements IMixinConfigPlugin {
 		}
 		String sodium = dev.mcms.shaders.runtime.terrain.SodiumAdapter.release();
 		boolean sodiumLoaded = FabricLoader.getInstance().isModLoaded("sodium");
-		String dhVersion = FabricLoader.getInstance().getModContainer("distanthorizons")
+		String dhVersion = FabricLoader.getInstance().getModContainer(DistantHorizonsRuntime.MOD_ID)
 			.map(mod -> mod.getMetadata().getVersion().getFriendlyString()).orElse(null);
 		boolean apply = mixinApplies(simpleName, sodium, dhVersion, sodiumLoaded, dhVersion != null, true);
 		if (simpleName.startsWith("SodiumEngine") && sodium != null
@@ -63,8 +64,9 @@ public final class McmsMetalMixinPlugin implements IMixinConfigPlugin {
 				+ "(ADR 0007), the engine's Sodium mixins stay off; the game runs without the shader engine");
 		}
 		if (simpleName.startsWith("DistantHorizons") && !"DistantHorizonsRenderApiMixin".equals(simpleName)
-				&& dhVersion != null && !apply) {
-			System.out.println("[mcms-metal] Distant Horizons " + dhVersion + " is not 3.3.4, the version " + simpleName + " is written for");
+				&& dhVersion != null && !apply && !DistantHorizonsRuntime.supportedVersion(dhVersion)) {
+			System.out.println("[mcms-metal] Distant Horizons " + dhVersion + " is not 3.3.4 or 3.4.0, the versions "
+				+ simpleName + " is written for");
 		}
 		System.out.println("[mcms-metal] " + simpleName + (apply ? " applied" : " off"));
 		return apply;
@@ -94,11 +96,14 @@ public final class McmsMetalMixinPlugin implements IMixinConfigPlugin {
 			// Metal-as-Vulkan API detection applies across DH versions (guarded by require = 0).
 			return dhLoaded;
 		}
+		if (simpleName.equals("DistantHorizonsTerrainRenderMixin")) {
+			return dhLoaded && DistantHorizonsRuntime.is334(dhVersion);
+		}
+		if (simpleName.equals("DistantHorizons34TerrainRenderMixin")) {
+			return dhLoaded && DistantHorizonsRuntime.is340(dhVersion);
+		}
 		if (simpleName.startsWith("DistantHorizons")) {
-			if (!dhLoaded || dhVersion == null) return false;
-			int plus = dhVersion.indexOf('+');
-			String base = plus >= 0 ? dhVersion.substring(0, plus) : dhVersion;
-			return "3.3.4".equals(base);
+			return dhLoaded && DistantHorizonsRuntime.supportedVersion(dhVersion);
 		}
 		return true; // PreferredGraphicsApiMixin
 	}

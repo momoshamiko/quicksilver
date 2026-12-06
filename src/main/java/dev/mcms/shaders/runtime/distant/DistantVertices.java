@@ -34,13 +34,30 @@ import dev.mcms.glsl.msl.ProgramRequest.VertexLayout;
  * gives the cell centre. The position adds DH's micro offset ({@code uMircoOffset} = 0.01, DH's shader) so the seams
  * stay as DH draws them.
  *
- * <p>Attribute indices in the decode expressions: {@code qs_a<n>} is the attribute's index in {@link #layout()}; the
- * order below is fixed by the constants {@link #A_POSITION} to {@link #A_TEXCOORD2}.
+ * <p>DH 3.4.0's 24-byte vertex ({@code POS_META_COLOR_MATERIAL_NORMAL_TEXTURE_OFFSET}, {@code LodQuadBuilder.putModelQuad}
+ * and {@code terrain/blaze/vert.vsh}, javap 2026-12-06) keeps bytes 0..15 identical and appends:
+ *
+ * <pre>
+ *  16  uchar4 offsetData  xyz: fractional block offset [0..255]/256 (floorMod(pos256, 256))
+ *                         w bit 0 (1u): signed 16-bit positions in vPosition (subtracts 65536 where vPosition > 32767)
+ *                         w bit 1 (2u): isFlatNearSide (FLAT_MODEL_PULL in DH's shader)
+ *  20  uchar4 uvNormal    xy: model texture UV, zw: normal (DH's own atlas: pack programs never read it)
+ * </pre>
+ *
+ * <p>Note on {@code offsetData.w & 2u} ({@code isFlatNearSide}): DH's {@code terrain/blaze/vert.vsh} applies
+ * {@code FLAT_MODEL_PULL} ({@code *= 1.0 - 0.001}) to camera-relative {@code vertexWorldPos} after adding
+ * {@code uModelOffset - cameraPos}, NOT to model-space {@code vPosition} / {@code vPos}. Because pack shaders read
+ * {@code gl_Vertex} in model space before {@code gl_ModelViewMatrix} translates to view/camera space, bit 1 must stay
+ * out of {@link #layout24()}'s model-space position decode.
+ *
+ * <p>Attribute indices in the decode expressions: {@code qs_a<n>} is the attribute's index in {@link #layout()} (0..5)
+ * or {@link #layout24()} (0..6); the order below is fixed by the constants {@link #A_POSITION} to {@link #A_OFFSET_DATA}.
  */
 public final class DistantVertices {
 
-	/** The vertex stride of DH's terrain buffers (16 bytes). */
+	/** The vertex stride of DH 3.3.4's terrain buffers (16 bytes) and DH 3.4.0's (24 bytes). */
 	public static final int STRIDE = 16;
+	public static final int STRIDE_24 = 24;
 
 	/** Byte offsets of the record's members. */
 	public static final int OFFSET_POSITION = 0;
@@ -49,17 +66,20 @@ public final class DistantVertices {
 	public static final int OFFSET_MATERIAL = 12;
 	public static final int OFFSET_DIRECTION = 13;
 	public static final int OFFSET_TILE = 14;
+	public static final int OFFSET_OFFSET_DATA = 16;
+	public static final int OFFSET_UV_NORMAL = 20;
 
 	/** The micro offset DH's terrain shader applies per axis (DH's {@code uMircoOffset}, 0.01 in its shared block). */
 	public static final float MICRO_OFFSET = 0.01f;
 
-	/** Indices of the attributes in {@link #layout()}, which the decode expressions name as {@code qs_a<n>}. */
+	/** Indices of the attributes in {@link #layout()} and {@link #layout24()}, which the decode expressions name as {@code qs_a<n>}. */
 	public static final int A_POSITION = 0;
 	public static final int A_META_LIGHT = 1;
 	public static final int A_COLOUR = 2;
 	public static final int A_MATERIAL = 3;
 	public static final int A_DIRECTION = 4;
 	public static final int A_META_TEXCOORD2 = 5;
+	public static final int A_OFFSET_DATA = 6;
 
 	/** The light-map coordinate of one light level pair: {@code level * 16} (MC's light-map units). */
 	private static final String LIGHT_DECODE =
@@ -69,11 +89,23 @@ public final class DistantVertices {
 	 * The micro offset of the position: the bits of the meta high byte, applied as DH's shader does (x and z; y is
 	 * commented out there). A set {@code +} bit gives {@code +MICRO_OFFSET}, the {@code -} bit flips its sign.
 	 */
-	private static final String POSITION_DECODE =
-		"float3(qs_a0) + float3("
+	private static final String MICRO_OFFSET_DECODE =
+		"float3("
 			+ "((((uint(qs_a1) >> 8u) & 1u) != 0u) ? 0.01 : 0.0) * ((((uint(qs_a1) >> 8u) & 2u) != 0u) ? -1.0 : 1.0), "
 			+ "0.0, "
 			+ "((((uint(qs_a1) >> 8u) & 16u) != 0u) ? 0.01 : 0.0) * ((((uint(qs_a1) >> 8u) & 32u) != 0u) ? -1.0 : 1.0))";
+
+	private static final String POSITION_DECODE = "float3(qs_a0) + " + MICRO_OFFSET_DECODE;
+
+	/**
+	 * DH 3.4.0's 24-byte position decode ({@code terrain/blaze/vert.vsh} plus the micro-offset): adds the fractional
+	 * block offset {@code offsetData.xyz / 256.0}, wraps signed 16-bit coordinates ({@code > 32767}) by {@code -65536.0}
+	 * when {@code (offsetData.w & 1u) != 0u}, then adds the micro-offset from {@code meta}.
+	 */
+	private static final String POSITION_DECODE_24 =
+		"float3(qs_a0) + (float3(qs_a6.xyz) / 256.0)"
+			+ " - (float3((uint3(qs_a0) >> 15u) & uint3(1u)) * (float(uint(qs_a6.w) & 1u) * 65536.0))"
+			+ " + " + MICRO_OFFSET_DECODE;
 
 	/**
 	 * The unit direction of the index: the axis is {@code index >> 1} (0 y, 1 z, 2 x) and the sign is positive for odd
@@ -87,9 +119,9 @@ public final class DistantVertices {
 	}
 
 	/**
-	 * The layout the translator sees: six attributes of buffer 0. The position and the direction and the light are decoded;
-	 * the colour and the material are the plain conversions. The tile is not an attribute: the pack has no use for DH's
-	 * atlas index.
+	 * The DH 3.3.4 layout the translator sees: six attributes of buffer 0. The position and the direction and the light are
+	 * decoded; the colour and the material are the plain conversions. The tile is not an attribute: the pack has no use
+	 * for DH's atlas index.
 	 */
 	public static VertexLayout layout() {
 		return VertexLayout.of(
@@ -100,5 +132,22 @@ public final class DistantVertices {
 			new VertexAttribute(Semantic.NORMAL, "uchar1", 0, OFFSET_DIRECTION, DIRECTION_DECODE),
 			new VertexAttribute(Semantic.TEXCOORD2, "ushort1", 0, OFFSET_META,
 				String.format(LIGHT_DECODE, A_META_TEXCOORD2)));
+	}
+
+	/**
+	 * The DH 3.4.0 layout the translator sees: seven attributes of buffer 0, matching {@link #layout()} for attributes
+	 * 0..5 except position uses {@link #POSITION_DECODE_24}, plus {@link Semantic#DH_OFFSET} ({@code offsetData}) at byte
+	 * offset 16. {@code uvNormal} at byte offset 20 is not an attribute: pack programs never read DH's model atlas UVs.
+	 */
+	public static VertexLayout layout24() {
+		return VertexLayout.of(
+			new VertexAttribute(Semantic.POSITION, "ushort3", 0, OFFSET_POSITION, POSITION_DECODE_24),
+			new VertexAttribute(Semantic.LIGHTMAP, "ushort1", 0, OFFSET_META, String.format(LIGHT_DECODE, A_META_LIGHT)),
+			new VertexAttribute(Semantic.COLOR, "uchar4Normalized", 0, OFFSET_COLOUR),
+			new VertexAttribute(Semantic.DH_MATERIAL_ID, "uchar1", 0, OFFSET_MATERIAL, "int(qs_a3)"),
+			new VertexAttribute(Semantic.NORMAL, "uchar1", 0, OFFSET_DIRECTION, DIRECTION_DECODE),
+			new VertexAttribute(Semantic.TEXCOORD2, "ushort1", 0, OFFSET_META,
+				String.format(LIGHT_DECODE, A_META_TEXCOORD2)),
+			new VertexAttribute(Semantic.DH_OFFSET, "uchar4", 0, OFFSET_OFFSET_DATA));
 	}
 }

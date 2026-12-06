@@ -69,6 +69,7 @@
 		"SodiumEngineFluidShadeMixin",
 		"DistantHorizonsRenderApiMixin",
 		"DistantHorizonsTerrainRenderMixin",
+		"DistantHorizons34TerrainRenderMixin",
 		"DistantHorizonsClientApiMixin",
 		"DistantHorizonsDrawOffsetMixin",
 		"DistantHorizonsShadeMixin",
