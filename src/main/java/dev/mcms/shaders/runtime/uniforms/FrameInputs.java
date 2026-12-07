@@ -1,6 +1,8 @@
 // Quicksilver: original code (ADR 0006), Apache-2.0.
 package dev.mcms.shaders.runtime.uniforms;
 
+import com.mojang.blaze3d.vertex.PoseStack;
+import dev.mcms.metal.mixin.EngineHandGameRendererAccessor;
 import java.time.LocalDate;
 import java.time.LocalDateTime;
 import java.time.Year;
@@ -95,6 +97,7 @@ import net.minecraft.world.level.material.FogType;
  * @param lightning                true when the level holds a lightning bolt
  * @param lightningX/Y/Z           one lightning bolt's position in world space
  * @param dateYear dateMonth dateDay timeHour timeMinute timeSecond yearSecondIn yearSecondLeft the system date and time
+ * @param cameraEffects            the frame's camera effects matrix ({@code bobHurt * bobView * distortion}, ADR 0012)
  */
 public record FrameInputs(
 	int width, int height, float partialTick,
@@ -133,10 +136,93 @@ public record FrameInputs(
 	boolean lightning,
 	double lightningX, double lightningY, double lightningZ,
 	int dateYear, int dateMonth, int dateDay, int timeHour, int timeMinute, int timeSecond,
-	int yearSecondIn, int yearSecondLeft) {
+	int yearSecondIn, int yearSecondLeft,
+	org.joml.Matrix4f cameraEffects) {
+
+	/** Compatibility constructor without camera effects (defaults to identity for standing-camera callers and tests). */
+	public FrameInputs(
+		int width, int height, float partialTick,
+		double cameraX, double cameraY, double cameraZ,
+		double eyeX, double eyeY, double eyeZ,
+		float yaw, float pitch,
+		float lookX, float lookY, float lookZ,
+		org.joml.Matrix4f viewRotation,
+		float fovY,
+		float farPlane,
+		int renderDistanceChunks,
+		long dayTime, float sunAngleDegrees,
+		int moonPhaseOrdinal,
+		float rainLevel, float thunderLevel,
+		float skyR, float skyG, float skyB,
+		float fogR, float fogG, float fogB,
+		float fogEnvironmentalStart, float fogEnvironmentalEnd,
+		float fogRenderDistanceStart, float fogRenderDistanceEnd,
+		int eyeFluid,
+		int eyeBlockLight, int eyeSkyLight,
+		float screenBrightness,
+		boolean hideGui, boolean firstPerson, boolean spectator, boolean rightHanded, boolean creative,
+		float nightVision, float blindness, float darknessFactor, float darknessLightFactor,
+		float playerMood,
+		int heldBlockLightValue, int heldBlockLightValue2, int heldItemId, int heldItemId2,
+		boolean sneaking, boolean sprinting, boolean onGround, boolean swimming, boolean inWaterFeet, boolean inLava,
+		boolean wet, boolean burning, boolean hurt, boolean invisible, boolean glowing, boolean alive, boolean child,
+		boolean ridden, boolean riding, boolean elytraFlying, boolean vehicleInWater,
+		float health, float maxHealth, float armor, float maxArmor, float air, float maxAir, float food, float maxFood,
+		int biomeId, int biomeCategory, int biomePrecipitation,
+		float temperature, float rainfall,
+		float ambientLight, float cloudHeight,
+		int bedrockLevel, int heightLimit, int logicalHeightLimit,
+		boolean hasCeiling, boolean hasSkylight,
+		float endFlashIntensity, float endFlashXAngle, float endFlashYAngle,
+		boolean lightning,
+		double lightningX, double lightningY, double lightningZ,
+		int dateYear, int dateMonth, int dateDay, int timeHour, int timeMinute, int timeSecond,
+		int yearSecondIn, int yearSecondLeft) {
+		this(width, height, partialTick,
+			cameraX, cameraY, cameraZ,
+			eyeX, eyeY, eyeZ,
+			yaw, pitch,
+			lookX, lookY, lookZ,
+			viewRotation,
+			fovY,
+			farPlane,
+			renderDistanceChunks,
+			dayTime, sunAngleDegrees,
+			moonPhaseOrdinal,
+			rainLevel, thunderLevel,
+			skyR, skyG, skyB,
+			fogR, fogG, fogB,
+			fogEnvironmentalStart, fogEnvironmentalEnd,
+			fogRenderDistanceStart, fogRenderDistanceEnd,
+			eyeFluid,
+			eyeBlockLight, eyeSkyLight,
+			screenBrightness,
+			hideGui, firstPerson, spectator, rightHanded, creative,
+			nightVision, blindness, darknessFactor, darknessLightFactor,
+			playerMood,
+			heldBlockLightValue, heldBlockLightValue2, heldItemId, heldItemId2,
+			sneaking, sprinting, onGround, swimming, inWaterFeet, inLava,
+			wet, burning, hurt, invisible, glowing, alive, child,
+			ridden, riding, elytraFlying, vehicleInWater,
+			health, maxHealth, armor, maxArmor, air, maxAir, food, maxFood,
+			biomeId, biomeCategory, biomePrecipitation,
+			temperature, rainfall,
+			ambientLight, cloudHeight,
+			bedrockLevel, heightLimit, logicalHeightLimit,
+			hasCeiling, hasSkylight,
+			endFlashIntensity, endFlashXAngle, endFlashYAngle,
+			lightning,
+			lightningX, lightningY, lightningZ,
+			dateYear, dateMonth, dateDay, timeHour, timeMinute, timeSecond,
+			yearSecondIn, yearSecondLeft,
+			new org.joml.Matrix4f());
+	}
 
 	/** The Iris-documented default maximum armor (50) and food (20); the game exposes no per-player maximum for either. */
 	private static final float ARMOR_MAX = 50f, FOOD_MAX = 20f;
+	/** Render-thread scratch for computing {@code bobHurt * bobView * distortion} without per-frame allocations. */
+	private static final PoseStack EFFECTS_POSE = new PoseStack();
+	private static final org.joml.Matrix4f DISTORTION_SCRATCH = new org.joml.Matrix4f();
 
 	/**
 	 * Reads one frame's values from the game. The only method of this package that touches game classes; E3-A calls it
@@ -156,15 +242,40 @@ public record FrameInputs(
 		if (player == null || level == null) {
 			return null;
 		}
-		var levelState = mc.gameRenderer.gameRenderState().levelRenderState;
+		var gameState = mc.gameRenderer.gameRenderState();
+		var levelState = gameState.levelRenderState;
 		var cam = levelState.cameraRenderState;
 		var sky = levelState.skyRenderState;
-		var lightmap = mc.gameRenderer.gameRenderState().lightmapRenderState;
+		var lightmap = gameState.lightmapRenderState;
+		var optionsState = gameState.optionsRenderState;
+		var playerState = levelState.playerRenderState;
 		// Camera (CameraRenderState, filled for this frame).
 		var pos = cam.pos;
 		var eye = player.getEyePosition(partialTick);
 		var look = mc.gameRenderer.mainCamera().forwardVector();
 		var viewRotation = new org.joml.Matrix4f(cam.viewRotationMatrix);
+		var cameraEffects = new org.joml.Matrix4f();
+		// Camera effects (ADR 0012): bobHurt * bobView * distortion, matching GameRenderer.renderLevel order.
+		EFFECTS_POSE.pushPose();
+		try {
+			EFFECTS_POSE.setIdentity();
+			if (cam.entityRenderState != null && optionsState != null) {
+				EngineHandGameRendererAccessor renderer = (EngineHandGameRendererAccessor) (Object) mc.gameRenderer;
+				renderer.mcms$bobHurt(cam, EFFECTS_POSE);
+				if (optionsState.bobView) {
+					renderer.mcms$bobView(cam, EFFECTS_POSE);
+				}
+			}
+			if (playerState != null && optionsState != null) {
+				CameraEffects.distortion(playerState.portalEffectIntensity, playerState.nauseaEffectIntensity,
+					optionsState.screenEffectScale, playerState.spinningEffectAngle, DISTORTION_SCRATCH);
+			} else {
+				DISTORTION_SCRATCH.identity();
+			}
+			CameraEffects.composeEffects(EFFECTS_POSE.last().pose(), DISTORTION_SCRATCH, cameraEffects);
+		} finally {
+			EFFECTS_POSE.popPose();
+		}
 		float fovY = mc.gameRenderer.mainCamera().getFov();
 		// Fog and fluid (FogData; FogType: the camera's fluid decides isEyeInWater's code).
 		var fog = cam.fogData;
@@ -278,7 +389,8 @@ public record FrameInputs(
 			lightning, lightningX, lightningY, lightningZ,
 			date.getYear(), date.getMonthValue(), date.getDayOfMonth(),
 			now.getHour(), now.getMinute(), now.getSecond(),
-			secondOfYear, yearLength * 86400 - secondOfYear);
+			secondOfYear, yearLength * 86400 - secondOfYear,
+			cameraEffects);
 	}
 
 	private static int lightEmission(ItemStack stack) {

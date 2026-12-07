@@ -80,12 +80,23 @@ final class GbufferFixtures {
 	 * and far plane in blocks, the test's width and height. The projection the frame builds is the game's shape (near 0.05).
 	 */
 	static FrameInputs inputs(int width, int height, Matrix4f viewRotation, float fovY, float farPlane) {
-		return inputs(width, height, viewRotation, fovY, farPlane, 0.75f, 0.84f, 0.95f);
+		return inputs(width, height, viewRotation, fovY, farPlane, 0.75f, 0.84f, 0.95f, new Matrix4f());
+	}
+
+	/** The same capture with explicit camera effects (ADR 0012). */
+	static FrameInputs inputs(int width, int height, Matrix4f viewRotation, float fovY, float farPlane,
+			Matrix4f cameraEffects) {
+		return inputs(width, height, viewRotation, fovY, farPlane, 0.75f, 0.84f, 0.95f, cameraEffects);
 	}
 
 	/** The same capture with the frame's fog colour given (the clear hook's colortex0 default follows it). */
 	static FrameInputs inputs(int width, int height, Matrix4f viewRotation, float fovY, float farPlane, float fogR,
 			float fogG, float fogB) {
+		return inputs(width, height, viewRotation, fovY, farPlane, fogR, fogG, fogB, new Matrix4f());
+	}
+
+	private static FrameInputs inputs(int width, int height, Matrix4f viewRotation, float fovY, float farPlane,
+			float fogR, float fogG, float fogB, Matrix4f cameraEffects) {
 		int renderDistanceChunks = 12, biomeId = 2, biomeCategory = 5;
 		float partialTick = 0.5f;
 		double cameraX = 0, cameraY = 100, cameraZ = 0, eyeX = 0, eyeY = 101.62, eyeZ = 0;
@@ -126,7 +137,7 @@ final class GbufferFixtures {
 			maxAir, food, maxFood, biomeId, biomeCategory, biomePrecipitation, temperature, rainfall, ambientLight,
 			cloudHeight, bedrockLevel, heightLimit, logicalHeightLimit, hasCeiling, hasSkylight, endFlashIntensity,
 			endFlashXAngle, endFlashYAngle, lightning, lightningX, lightningY, lightningZ, dateYear, dateMonth,
-			dateDay, timeHour, timeMinute, timeSecond, yearSecondIn, yearSecondLeft);
+			dateDay, timeHour, timeMinute, timeSecond, yearSecondIn, yearSecondLeft, cameraEffects);
 	}
 
 	/** The frame block's bytes (the block's full size, written). */
@@ -201,6 +212,11 @@ final class GbufferFixtures {
 		@Override
 		public void projection(float[] out) {
 			this.uniforms.gbufferProjection(out);
+		}
+
+		@Override
+		public void cameraEffects(float[] out) {
+			this.uniforms.cameraEffects(out);
 		}
 	}
 

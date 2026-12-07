@@ -18,6 +18,7 @@ import dev.mcms.shaders.runtime.distant.DistantFrame;
 import dev.mcms.shaders.runtime.entities.EntityCapture;
 import dev.mcms.shaders.runtime.terrain.TerrainEngine;
 import dev.mcms.shaders.runtime.terrain.TerrainVertexType;
+import dev.mcms.shaders.runtime.uniforms.CameraEffects;
 import dev.mcms.shaders.runtime.uniforms.Std140;
 import dev.mcms.shaders.runtime.uniforms.FrameUniforms;
 import java.lang.foreign.MemorySegment;
@@ -47,8 +48,11 @@ import org.slf4j.LoggerFactory;
  * {@code modelViewMatrix} is the game's {@code ModelViewMat} of the draw, read in place (Apple silicon's shared
  * memory: the game's uniform upload is the bytes the GPU reads). A draw with no {@code DynamicTransforms} and no
  * camera-relative vertices gets the identity. Sodium's terrain is the other case: its vertices are camera-relative
- * (the region offset, and on beta.5 the camera offset, are added by the prologue), so its model-view is Sodium's own
- * {@code u_ModelViewMatrix} from the globals mirror, the view rotation alone ({@link PrologueFacts#modelViewAt}).
+ * (the region offset, and on beta.5 the camera offset, are added by the prologue), so its base model-view is Sodium's
+ * own {@code u_ModelViewMatrix} from the globals mirror, the view rotation alone ({@link PrologueFacts#modelViewAt}).
+ * On world-camera gbuffers passes ({@code kind == GBUFFERS && applyCameraEffects}, ADR 0012), both branches left-multiply
+ * the frame's active camera effects ({@link Bindings#cameraEffects}, {@code bobHurt * bobView * distortion}) onto
+ * {@code modelViewMatrix}; shadow, hand, Distant Horizons, and HUD passes leave it untouched.
  * {@code projectionMatrix} is the frame's GL-convention projection ({@link Bindings#projection}), or the hand
  * projection while the kind is {@code HAND}; under the game's reversed convention its z row is negated, so the
  * pack's depth is {@code 1 - d}. The inverses and the normal matrix
@@ -59,8 +63,10 @@ import org.slf4j.LoggerFactory;
  *
  * <h2>Game-pipeline variants</h2>
  * The game's own shader draws. Its {@code Projection} block (the uniform the game names {@code Projection}) receives the
- * frame's projection converted to Metal's zero-to-one depth range (reversed under the game's convention), per draw, from
- * the same native scratch; its {@code DynamicTransforms} the backend binds as the game set them.
+ * frame's projection (right-multiplied by {@link Bindings#cameraEffects} on world-camera gbuffers passes, ADR 0012,
+ * because vanilla shaders read un-bobbed {@code DynamicTransforms.ModelViewMat}) converted to Metal's zero-to-one depth
+ * range (reversed under the game's convention), per draw, from the same native scratch; its {@code DynamicTransforms}
+ * the backend binds as the game set them.
  *
  * <h2>The API the other E4 tasks call</h2>
  * <ul>
@@ -209,6 +215,15 @@ public final class GbufferDelegate implements PassDelegate {
 		void projection(float[] out);
 
 		/**
+		 * The frame's active camera effects matrix ({@code bobHurt * bobView * distortion}, ADR 0012), column-major,
+		 * written into {@code out[0..15]}. Defaults to identity. Called on world draws: it must not allocate.
+		 */
+		default void cameraEffects(float[] out) {
+			java.util.Arrays.fill(out, 0f);
+			out[0] = out[5] = out[10] = out[15] = 1f;
+		}
+
+		/**
 		 * The size of the atlas {@code view} shows, for the {@code atlasSize} uniform (Iris and OptiFine: the size in pixels
 		 * of the texture atlas the draw binds, 0 when it binds none): {@code out[0]} is the width and {@code out[1]} the
 		 * height, both 0 when {@code view} is null or is not an atlas. Called once per draw: it must not allocate.
@@ -330,6 +345,8 @@ public final class GbufferDelegate implements PassDelegate {
 	private boolean hasDepth = true;
 	/** Whether the pass uses the game's own depth convention (set per pass by the redirector, {@link #reversedDepth}). */
 	private boolean reversed;
+	/** Whether world-camera gbuffers draws in this pass receive camera effects (set per pass by redirector/horizon, ADR 0012). */
+	private boolean applyCameraEffects = true;
 	private @Nullable HandDraws handDraws;
 	/** Column-major OpenGL-convention hand projection; null while E4-C set none (the frame's projection serves). */
 	private float @Nullable [] handProjection;
@@ -407,6 +424,11 @@ public final class GbufferDelegate implements PassDelegate {
 	private final float[] reversedScratch = new float[16];
 	/** Reused by {@link #readMatrix}: the game's matrices are read through it. */
 	private final float[] matrixScratch = new float[16];
+	/** Reused when composing the frame's camera effects into world draws (ADR 0012; zero per-draw allocation). */
+	private final float[] cameraEffectsScratch = new float[16];
+	private final Matrix4f cameraEffectsMatrix = new Matrix4f();
+	private final Matrix4f modelViewScratch = new Matrix4f();
+	private final Matrix4f gameProjectionScratch = new Matrix4f();
 	/** The engine's shadow view for the shadow window (E5), column-major; copied by {@link #shadowView}. */
 	private final float[] shadowModelView = new float[16];
 	private final float[] shadowProjection = new float[16];
@@ -573,6 +595,40 @@ public final class GbufferDelegate implements PassDelegate {
 	 */
 	public void reversedDepth(boolean reversed) {
 		this.reversed = reversed;
+	}
+
+	/** Whether the current pass uses the game's reversed depth convention ({@link #reversedDepth(boolean)}). */
+	public boolean reversedDepth() {
+		return this.reversed;
+	}
+
+	/**
+	 * Sets whether world-camera draws in the pass about to draw receive the frame's camera effects
+	 * ({@code bobHurt * bobView * distortion}, ADR 0012): {@code true} for world passes, {@code false} for HUD, hand,
+	 * shadow, and Distant Horizons passes.
+	 */
+	public void applyCameraEffects(boolean apply) {
+		this.applyCameraEffects = apply;
+	}
+
+	/** Whether the current pass receives the frame's camera effects ({@link #applyCameraEffects(boolean)}). */
+	public boolean applyCameraEffects() {
+		return this.applyCameraEffects;
+	}
+
+	/**
+	 * Captures this delegate's per-pass flags ({@code applyCameraEffects}, {@code reversedDepth}) into a bitmask so a
+	 * suspended pass can restore them after an inner pass (such as Distant Horizons' in-phase water, ADR 0012). Zero
+	 * allocation.
+	 */
+	public int savePassFlags() {
+		return (this.applyCameraEffects ? 1 : 0) | (this.reversed ? 2 : 0);
+	}
+
+	/** Restores the per-pass flags previously captured by {@link #savePassFlags()}. */
+	public void restorePassFlags(int saved) {
+		this.applyCameraEffects = (saved & 1) != 0;
+		this.reversed = (saved & 2) != 0;
 	}
 
 	/** Registers E4-C's hand draws (null clears the registration; the phase hook then draws no hand). */
@@ -1426,8 +1482,10 @@ public final class GbufferDelegate implements PassDelegate {
 				return false;
 			}
 			readMatrix(this.modelView, globals.address() + prologue.modelViewAt());
+			applyCameraEffectsToModelView();
 		} else if (this.transformsSeen) {
 			readMatrix(this.modelView, this.modelViewAddress);
+			applyCameraEffectsToModelView();
 		} else {
 			this.modelView.identity();
 		}
@@ -1518,13 +1576,48 @@ public final class GbufferDelegate implements PassDelegate {
 	}
 
 	/**
+	 * Left-multiplies the frame's camera effects onto {@link #modelView} for world-camera gbuffers draws (ADR 0012).
+	 * Gated on both {@code kind == GBUFFERS} and {@code applyCameraEffects} so a {@code PassKind.HAND} split inside
+	 * an open world pass (the solid hand inside {@code "Solid"}) never double-bobs.
+	 */
+	private void applyCameraEffectsToModelView() {
+		if (this.kind != PassKind.GBUFFERS || !this.applyCameraEffects) {
+			return;
+		}
+		this.bindings.cameraEffects(this.cameraEffectsScratch);
+		fromArray(this.cameraEffectsScratch, this.cameraEffectsMatrix);
+		CameraEffects.composeModelView(this.cameraEffectsMatrix, this.modelView, true, this.modelViewScratch);
+		this.modelView.set(this.modelViewScratch);
+	}
+
+	/** Package-private test inspection handle for the last {@code QsDraw} bytes written by {@link #beforeDraw}. */
+	long drawScratchAddress() {
+		return this.drawScratch;
+	}
+
+	/** Package-private test inspection handle for the last game-variant {@code Projection} bytes written by {@link #beforeDraw}. */
+	long projectionScratchAddress() {
+		return this.projectionScratch;
+	}
+
+	/**
 	 * A game variant's per-draw bytes: the projection in Metal's zero-to-one depth range (reversed under the game's
-	 * convention), at its {@code Projection} index.
+	 * convention), at its {@code Projection} index. World-camera gbuffers draws compose {@code P_gl * E} before the
+	 * depth conversion (ADR 0012) because vanilla fallback shaders read un-bobbed {@code DynamicTransforms.ModelViewMat}.
 	 */
 	private boolean drawGame(long enc) {
 		if (this.projectionIndex >= 0) {
 			float[] source = frameProjection();
-			System.arraycopy(source, 0, this.reversedScratch, 0, 16);
+			if (this.kind == PassKind.GBUFFERS && this.applyCameraEffects) {
+				fromArray(source, this.gameProjectionScratch);
+				this.bindings.cameraEffects(this.cameraEffectsScratch);
+				fromArray(this.cameraEffectsScratch, this.cameraEffectsMatrix);
+				CameraEffects.composeGameProjection(this.gameProjectionScratch, this.cameraEffectsMatrix, true,
+					this.modelViewScratch);
+				this.modelViewScratch.get(this.reversedScratch);
+			} else {
+				System.arraycopy(source, 0, this.reversedScratch, 0, 16);
+			}
 			if (this.reversed) {
 				toReversedZeroToOne(this.reversedScratch);
 			} else {

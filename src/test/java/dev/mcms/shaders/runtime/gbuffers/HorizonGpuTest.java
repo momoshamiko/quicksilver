@@ -65,6 +65,75 @@ class HorizonGpuTest {
 		assertCoverage(new Matrix4f().rotationX((float) Math.toRadians(35)));
 	}
 
+	/**
+	 * ADR 0012: with non-identity camera effects {@code E}, the horizon writes raw {@code viewRotation} into
+	 * {@code DynamicTransforms} and explicitly enables {@code delegate.applyCameraEffects(true)} (even if a prior pass
+	 * left it false), so the rendered horizon lands at {@code E * R_cam} — neither un-bobbed ({@code R_cam}) nor
+	 * double-bobbed ({@code E * E * R_cam}).
+	 */
+	@Test
+	void theHorizonAppliesCameraEffectsExactlyOnceEvenAfterADisabledPass() {
+		// Pitch -10 deg (0x) -> +10 deg (1x) -> +30 deg (2x): all three keep the horizon well inside the 70 deg FOV
+		// so hundreds of pixels separate 0x, 1x, and 2x.
+		Matrix4f viewRotation = new Matrix4f().rotationX((float) Math.toRadians(-10));
+		Matrix4f cameraEffects = new Matrix4f().rotationX((float) Math.toRadians(20));
+		Matrix4f combined = new Matrix4f(cameraEffects).mul(viewRotation); // +10 deg
+		Matrix4f doubled = new Matrix4f(cameraEffects).mul(combined);      // +30 deg
+
+		try (HeadlessGpu gpu = new HeadlessGpu()) {
+			GbufferFixtures.Owned owned = new GbufferFixtures.Owned();
+			Scene scene = Scene.build(gpu, owned, viewRotation, cameraEffects);
+			try {
+				// Simulate a prior pass (shadow / HUD / DH) leaving applyCameraEffects disabled.
+				scene.delegate.applyCameraEffects(false);
+				scene.horizon.draw(scene.enc, scene.delegate, scene.targets, scene.sky);
+				assertTrue(scene.delegate.applyCameraEffects(), "Horizon.draw must explicitly enable applyCameraEffects");
+				MetalBridge.endEncoders(scene.enc);
+				MetalBridge.commitAndWait(scene.enc);
+
+				byte[] main = gpu.readTexture(scene.targets.write(0), 0, 0, W, H, 1, 4);
+				byte[] classes = gpu.readTexture(scene.targets.write(4), 0, 0, W, H, 1, 1);
+
+				Expectation expectOnce = expectations(combined);
+				Expectation expectZero = expectations(viewRotation);
+				Expectation expectTwice = expectations(doubled);
+				int diffFromZero = 0;
+				int diffFromTwice = 0;
+
+				for (int row = 0; row < H; row++) {
+					for (int col = 0; col < W; col++) {
+						int idx = row * W + col;
+						double elevation = expectOnce.elevation[idx];
+						int at = idx * 4;
+						int cls = classes[idx] & 0xff;
+						String where = "pixel (" + col + "," + row + ") at elevation " + elevation;
+						if (elevation < 1.5) {
+							near(FOG_R, main[at] & 0xff, "the horizon's red at " + where);
+							near(FOG_G, main[at + 1] & 0xff, "the horizon's green at " + where);
+							near(FOG_B, main[at + 2] & 0xff, "the horizon's blue at " + where);
+							assertEquals(255, main[at + 3] & 0xff, "the horizon's alpha at " + where);
+							assertEquals(CLASS_SKYBASIC, cls, "gbuffers_skybasic's class marker at " + where);
+							if (expectZero.elevation[idx] > 2.6) {
+								diffFromZero++;
+							}
+						} else if (elevation > 2.6) {
+							assertEquals(0, pixel(main, col, row), "nothing above the horizon at " + where);
+							assertEquals(0, cls, "no class above the horizon at " + where);
+							if (expectTwice.elevation[idx] < 1.5) {
+								diffFromTwice++;
+							}
+						}
+					}
+				}
+				assertTrue(diffFromZero > 100, "horizon must visibly differ from un-bobbed R_cam (" + diffFromZero + " px)");
+				assertTrue(diffFromTwice > 100, "horizon must visibly differ from double-bobbed E*E*R_cam (" + diffFromTwice + " px)");
+			} finally {
+				scene.close();
+				owned.release();
+			}
+		}
+	}
+
 	@Test
 	void aSteadyStateHorizonDrawAllocatesNothing() {
 		try (HeadlessGpu gpu = new HeadlessGpu()) {
@@ -170,7 +239,12 @@ class HorizonGpuTest {
 
 		/** The classes pack's scene; its sky must draw through the pack's gbuffers_skybasic. */
 		static Scene build(HeadlessGpu gpu, GbufferFixtures.Owned owned, Matrix4f viewRotation) {
-			Scene scene = over(gpu, owned, viewRotation, model, custom, "classes");
+			return build(gpu, owned, viewRotation, new Matrix4f());
+		}
+
+		/** The classes pack's scene with explicit camera effects (ADR 0012). */
+		static Scene build(HeadlessGpu gpu, GbufferFixtures.Owned owned, Matrix4f viewRotation, Matrix4f cameraEffects) {
+			Scene scene = over(gpu, owned, viewRotation, cameraEffects, model, custom, "classes");
 			GbufferPlans.Plan plan = scene.plans().planOf(Horizon.PIPELINE);
 			assertNotNull(plan, Horizon.PIPELINE + " must have a plan");
 			GbufferPlans.Variant variant = plan.variant(PassKind.GBUFFERS, GbufferPhase.SKY);
@@ -183,6 +257,11 @@ class HorizonGpuTest {
 		/** A scene over any pack: its set's targets, the delegate over them, and the horizon. */
 		static Scene over(HeadlessGpu gpu, GbufferFixtures.Owned owned, Matrix4f viewRotation, PackModel pack,
 				CustomUniforms customs, String name) {
+			return over(gpu, owned, viewRotation, new Matrix4f(), pack, customs, name);
+		}
+
+		static Scene over(HeadlessGpu gpu, GbufferFixtures.Owned owned, Matrix4f viewRotation, Matrix4f cameraEffects,
+				PackModel pack, CustomUniforms customs, String name) {
 			long ctx = gpu.context();
 			DimensionSet set = DimensionSet.load(ctx, name, pack, pack.rootFolder(), customs, GbufferFixtures.RGBA8,
 				pack.rootFolder().union().colorFormats(), GbufferFixtures.gamePipelines(), copy -> null);
@@ -196,7 +275,7 @@ class HorizonGpuTest {
 				ShaderNative.USAGE_SHADER_READ, ShaderNative.STORAGE_PRIVATE);
 			owned.add(noise);
 			FrameUniforms uniforms = new FrameUniforms();
-			uniforms.update(GbufferFixtures.inputs(W, H, viewRotation, FOV, FAR));
+			uniforms.update(GbufferFixtures.inputs(W, H, viewRotation, FOV, FAR, cameraEffects));
 			long[] frameBlock = GbufferFixtures.upload(ctx, GbufferFixtures.block(uniforms), owned);
 			GbufferDelegate delegate = new GbufferDelegate(plans,
 				new GbufferFixtures.Bindings(targets, noise, frameBlock, uniforms));

@@ -205,6 +205,9 @@ public final class Engine {
 	private boolean distantActive;
 	private final DistantFrame distant = new DistantFrame();
 	private final Matrix4f distantMatrix = new Matrix4f();
+	/** Preallocated scratch for Distant Horizons camera matrices (ADR 0012; zero per-frame allocation). */
+	private final Matrix4f dhModelViewScratch = new Matrix4f();
+	private final Matrix4f dhProjectionScratch = new Matrix4f();
 	private boolean distantDrawn;
 	private boolean distantLogged;
 	/** Refuses a DH call that would run inside an open render pass (DistantCallGate); one WARN per session. */
@@ -310,6 +313,13 @@ public final class Engine {
 	 * the Upscaling setting's scale while the setting is not Off; 0 (inert) when unset or out of range.
 	 */
 	private static final float UPSCALE_FACTOR = upscaleFactor(System.getProperty("mcms.shaders.upscaleFactor"));
+	/**
+	 * Measurement and diagnosis switch (ADR 0012): {@code -Dmcms.shaders.cameraEffectsInModelView=false} keeps
+	 * {@code gbufferModelView}, per-draw matrices, and Distant Horizons on the pre-ADR path.
+	 */
+	private static final boolean CAMERA_EFFECTS_IN_MODELVIEW =
+		!"false".equalsIgnoreCase(System.getProperty("mcms.shaders.cameraEffectsInModelView"));
+	private static boolean cameraEffectsDisabledLogged;
 	/** Set when the device refused the scaled targets: upscaling stays off for the session (ADR 0008, one WARN). */
 	private boolean upscaleRefused;
 	/** Whether the spatial scaler was asked for (the release then frees it; device-free paths never load the binding). */
@@ -1033,10 +1043,26 @@ public final class Engine {
 			LOG.info("[mcms-shaders] Distant Horizons terrain draws through the pack's dh_terrain and dh_water this frame");
 		}
 		frame.distantHook(enc, this.targets);
-		this.distantDrawn = DistantHorizonsDriver.renderTerrain(this.distant);
+		boolean hasCamera = fillDistantCameraMatrices();
+		this.distantDrawn = DistantHorizonsDriver.renderTerrain(this.distant,
+			hasCamera ? this.dhModelViewScratch : null, hasCamera ? this.dhProjectionScratch : null);
 		if (this.distantDrawn) {
 			frame.distantDepthCopy(enc, this.targets);
 		}
+	}
+
+	/**
+	 * Fills {@link #dhModelViewScratch} and {@link #dhProjectionScratch} from the current frame's uniforms when ADR 0012
+	 * is enabled and at least one frame has been captured; returns {@code false} when disabled or before the first frame.
+	 */
+	private boolean fillDistantCameraMatrices() {
+		FrameUniforms uniforms = this.frameUniforms;
+		if (!CAMERA_EFFECTS_IN_MODELVIEW || uniforms == null || !uniforms.hasFrame()) {
+			return false;
+		}
+		uniforms.gbufferModelView(this.dhModelViewScratch);
+		uniforms.pureProjectionReversedZeroToOne(this.dhProjectionScratch);
+		return true;
 	}
 
 	/**
@@ -1061,10 +1087,14 @@ public final class Engine {
 		}
 		boolean drawLog = DrawLog.on();
 		String before = drawLog ? MetalBridge.passDescription(encoder) : null;
+		GbufferDelegate activeDelegate = this.delegate;
+		int savedDelegateFlags = activeDelegate != null ? activeDelegate.savePassFlags() : 0;
 		MetalBridge.suspendPass(encoder, this.passSuspension);
 		FrontendPassFlag.suspend(this.frontendFlag);
 		try {
-			DistantHorizonsDriver.renderTransparent(this.distant);
+			boolean hasCamera = fillDistantCameraMatrices();
+			DistantHorizonsDriver.renderTransparent(this.distant,
+				hasCamera ? this.dhModelViewScratch : null, hasCamera ? this.dhProjectionScratch : null);
 		} catch (Throwable failure) {
 			// Logged once: this frame's water is lost, and later frames draw it after the level (this hook then keeps out of the way). The
 			// frame itself continues: the restore, the phase switch and the split still run.
@@ -1073,6 +1103,9 @@ public final class Engine {
 		} finally {
 			FrontendPassFlag.resume(this.frontendFlag);
 			MetalBridge.resumePass(encoder, this.passSuspension);
+			if (activeDelegate != null) {
+				activeDelegate.restorePassFlags(savedDelegateFlags);
+			}
 		}
 		if (drawLog) {
 			String after = MetalBridge.passDescription(encoder);
@@ -1096,7 +1129,9 @@ public final class Engine {
 		}
 		this.distantDrawn = false;
 		if (servesDistant()) {
-			DistantHorizonsDriver.renderTransparent(this.distant);
+			boolean hasCamera = fillDistantCameraMatrices();
+			DistantHorizonsDriver.renderTransparent(this.distant,
+				hasCamera ? this.dhModelViewScratch : null, hasCamera ? this.dhProjectionScratch : null);
 		}
 	}
 
@@ -1577,7 +1612,11 @@ public final class Engine {
 	void prepareLoad(PackModel model) {
 		this.model = model;
 		this.custom = CustomUniforms.of(model);  // null while the pack defines no custom uniforms (or E3-B is not merged)
-		this.frameUniforms = new FrameUniforms();
+		if (!CAMERA_EFFECTS_IN_MODELVIEW && !cameraEffectsDisabledLogged) {
+			cameraEffectsDisabledLogged = true;
+			LOG.info("[mcms-shaders] camera effects in gbufferModelView disabled (mcms.shaders.cameraEffectsInModelView=false)");
+		}
+		this.frameUniforms = new FrameUniforms(CAMERA_EFFECTS_IN_MODELVIEW);
 		// Direct buffers: MetalBridge.transientUniform copies from the buffer's native address (a heap buffer has none).
 		this.frameBytes = ByteBuffer.allocateDirect(FrameUniforms.size()).order(ByteOrder.LITTLE_ENDIAN);
 		this.customBytes = ByteBuffer.allocateDirect(this.custom != null && this.custom.size() > 0 ? this.custom.size() : 16)
@@ -2600,6 +2639,17 @@ public final class Engine {
 			} else {
 				java.util.Arrays.fill(out, 0f);
 				out[0] = out[5] = out[10] = out[15] = 1f;  // no frame yet: the identity (the delegate draws only while active)
+			}
+		}
+
+		@Override
+		public void cameraEffects(float[] out) {
+			FrameUniforms uniforms = Engine.this.frameUniforms;
+			if (uniforms != null) {
+				uniforms.cameraEffects(out);
+			} else {
+				java.util.Arrays.fill(out, 0f);
+				out[0] = out[5] = out[10] = out[15] = 1f;
 			}
 		}
 	}

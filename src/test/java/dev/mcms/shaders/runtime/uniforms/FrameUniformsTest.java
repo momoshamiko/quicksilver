@@ -2,6 +2,7 @@
 package dev.mcms.shaders.runtime.uniforms;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
@@ -65,6 +66,7 @@ class FrameUniformsTest {
 		double lightningX, lightningY = 64, lightningZ = 210;
 		int dateYear = 2026, dateMonth = 11, dateDay = 13, timeHour = 12, timeMinute = 30, timeSecond = 15;
 		int yearSecondIn = 1000, yearSecondLeft = 2000;
+		org.joml.Matrix4f cameraEffects = new org.joml.Matrix4f();
 
 		FrameInputs build() {
 			return new FrameInputs(width, height, partialTick, cameraX, cameraY, cameraZ, eyeX, eyeY, eyeZ, yaw, pitch,
@@ -78,7 +80,7 @@ class FrameUniformsTest {
 				maxAir, food, maxFood, biomeId, biomeCategory, biomePrecipitation, temperature, rainfall, ambientLight,
 				cloudHeight, bedrockLevel, heightLimit, logicalHeightLimit, hasCeiling, hasSkylight, endFlashIntensity,
 				endFlashXAngle, endFlashYAngle, lightning, lightningX, lightningY, lightningZ, dateYear, dateMonth,
-				dateDay, timeHour, timeMinute, timeSecond, yearSecondIn, yearSecondLeft);
+				dateDay, timeHour, timeMinute, timeSecond, yearSecondIn, yearSecondLeft, cameraEffects);
 		}
 	}
 
@@ -742,6 +744,178 @@ class FrameUniformsTest {
 		assertEquals(4, FrameInputs.moonPhaseFromDayTime(4L * 24000L));
 		assertEquals(0, FrameInputs.moonPhaseFromDayTime(8L * 24000L));
 		assertEquals(3, FrameInputs.moonPhaseFromDayTime(24000L * 3_000_000L + 3L * 24000L));
+	}
+
+	/** {@link FrameUniforms#hasFrame()} is false before the first frame update and true afterward (ADR 0012). */
+	@Test
+	void hasFrameIsFalseBeforeFirstUpdateAndTrueAfter() {
+		FrameUniforms u = new FrameUniforms();
+		assertFalse(u.hasFrame(), "before the first update, projection is still identity");
+		frame(u, new TestInputs(), 0.016f);
+		assertTrue(u.hasFrame(), "after update, frame matrices are populated");
+	}
+
+	/**
+	 * ADR 0012: non-identity camera effects ({@code B} alone and {@code B * N}) compose into {@code gbufferModelView}
+	 * while keeping {@code gbufferProjection} pure diagonal, setting non-zero {@code gbufferModelViewInverse[3]} under
+	 * bob translation, preserving raw {@code viewRotation} and {@code shadowModelView}, transforming
+	 * {@code sunPosition}/{@code moonPosition} as points at distance 100 and {@code upPosition} as an unnormalized
+	 * direction.
+	 */
+	@Test
+	void cameraEffectsComposeIntoGbufferModelViewWhileKeepingProjectionAndShadowsPure() {
+		Matrix4f viewRot = new Matrix4f()
+			.rotateX((float) Math.toRadians(14f))
+			.rotateY((float) Math.toRadians(-32f));
+		Matrix4f bob = new Matrix4f()
+			.translate(0.055f, -0.068f, 0f)
+			.rotateZ((float) Math.toRadians(2.5f))
+			.rotateX((float) Math.toRadians(3.2f));
+		Matrix4f nausea = CameraEffects.distortion(0f, 1.0f, 1.0f, 22f, new Matrix4f());
+		Matrix4f bobAndNausea = CameraEffects.composeEffects(bob, nausea, new Matrix4f());
+
+		// Standing reference frame (identity effects) to verify shadowModelView / shadowProjection stay untouched.
+		FrameUniforms ref = new FrameUniforms();
+		TestInputs refIn = new TestInputs();
+		refIn.viewRotation = new Matrix4f(viewRot);
+		refIn.sunAngleDegrees = 35f;
+		frame(ref, refIn, 0.016f);
+		ByteBuffer refBlock = block(ref);
+		Matrix4f refShadowMv = matAt(refBlock, "shadowModelView");
+		Matrix4f refShadowProj = matAt(refBlock, "shadowProjection");
+
+		for (boolean withNausea : new boolean[] { false, true }) {
+			Matrix4f effects = withNausea ? bobAndNausea : bob;
+			FrameUniforms u = new FrameUniforms();
+			TestInputs in = new TestInputs();
+			in.viewRotation = new Matrix4f(viewRot);
+			in.cameraEffects = new Matrix4f(effects);
+			in.sunAngleDegrees = 35f;
+			frame(u, in, 0.016f);
+			ByteBuffer b = block(u);
+
+			Matrix4f expectedMv = new Matrix4f(effects).mul(viewRot);
+			Matrix4f mv = matAt(b, "gbufferModelView");
+			Matrix4f mvInv = matAt(b, "gbufferModelViewInverse");
+			Matrix4f proj = matAt(b, "gbufferProjection");
+
+			assertTrue(expectedMv.equals(mv, 1e-5f), "gbufferModelView must equal E * R_cam");
+			assertTrue(new Matrix4f(mv).mul(mvInv).equals(new Matrix4f(), 1e-4f), "inverse must invert gbufferModelView");
+			assertTrue(Math.abs(mvInv.m30()) > 0.01f || Math.abs(mvInv.m31()) > 0.01f,
+				"gbufferModelViewInverse[3] must carry bob translation offset");
+
+			// gbufferProjection stays strictly pure diagonal perspective (0 off-diagonals).
+			assertEquals(0f, proj.m01(), 1e-7f);
+			assertEquals(0f, proj.m02(), 1e-7f);
+			assertEquals(0f, proj.m03(), 1e-7f);
+			assertEquals(0f, proj.m10(), 1e-7f);
+			assertEquals(0f, proj.m12(), 1e-7f);
+			assertEquals(0f, proj.m13(), 1e-7f);
+			assertEquals(0f, proj.m20(), 1e-7f);
+			assertEquals(0f, proj.m21(), 1e-7f);
+			assertEquals(0f, proj.m30(), 1e-7f);
+			assertEquals(0f, proj.m31(), 1e-7f);
+			assertEquals(0f, proj.m33(), 1e-7f);
+
+			// Zero-allocation getters: viewRotation returns raw R_cam, cameraEffects returns E, gbufferModelView returns E * R_cam.
+			float[] rawArr = new float[16];
+			u.viewRotation(rawArr);
+			assertTrue(viewRot.equals(new Matrix4f().set(rawArr), 1e-6f), "viewRotation() must return un-bobbed R_cam");
+			float[] fxArr = new float[16];
+			u.cameraEffects(fxArr);
+			assertTrue(effects.equals(new Matrix4f().set(fxArr), 1e-6f), "cameraEffects() must return active E");
+			Matrix4f mvOut = new Matrix4f();
+			u.gbufferModelView(mvOut);
+			assertTrue(expectedMv.equals(mvOut, 1e-6f), "gbufferModelView(Matrix4f) must return E * R_cam");
+
+			// Celestial positions: sunPosition and moonPosition transform as points at distance 100 (include bob translation);
+			// upPosition transforms as a direction (unnormalized under nausea).
+			double theta = 2.0 * Math.PI * ((35f / 360f + 0.25f) % 1.0f);
+			Vector3f worldSun = new Vector3f((float) Math.cos(theta), (float) Math.sin(theta), 0f);
+			Vector3f expectedSun = new Vector3f(worldSun).mul(100f);
+			expectedMv.transformPosition(expectedSun);
+			Vector3f expectedMoon = new Vector3f(worldSun).negate().mul(100f);
+			expectedMv.transformPosition(expectedMoon);
+			Vector3f expectedUp = expectedMv.transformDirection(new Vector3f(0f, 1f, 0f)).mul(100f);
+
+			assertArrayEquals(new float[] { expectedSun.x, expectedSun.y, expectedSun.z }, vecAt(b, "sunPosition", 3));
+			assertArrayEquals(new float[] { expectedMoon.x, expectedMoon.y, expectedMoon.z }, vecAt(b, "moonPosition", 3));
+			assertArrayEquals(new float[] { expectedSun.x, expectedSun.y, expectedSun.z }, vecAt(b, "shadowLightPosition", 3));
+			assertArrayEquals(new float[] { expectedUp.x, expectedUp.y, expectedUp.z }, vecAt(b, "upPosition", 3));
+
+			// Verify sunPosition actually includes translation (differs from direction-only by E[:,3]).
+			Vector3f dirOnlySun = expectedMv.transformDirection(new Vector3f(worldSun)).mul(100f);
+			float[] actualSun = vecAt(b, "sunPosition", 3);
+			assertEquals(expectedMv.m30(), actualSun[0] - dirOnlySun.x, 1e-4f, "sunPosition x includes bob translation");
+			assertEquals(expectedMv.m31(), actualSun[1] - dirOnlySun.y, 1e-4f, "sunPosition y includes bob translation");
+
+			if (withNausea) {
+				float upLen = new Vector3f(vecAt(b, "upPosition", 3)).length();
+				assertTrue(Math.abs(upLen - 100f) > 1.0f,
+					"upPosition must remain unnormalized under nausea (got length " + upLen + ")");
+			}
+
+			// Shadows run in world space before modelView and stay completely unaffected by camera effects.
+			assertTrue(refShadowMv.equals(matAt(b, "shadowModelView"), 1e-6f), "shadowModelView unaffected");
+			assertTrue(refShadowProj.equals(matAt(b, "shadowProjection"), 1e-6f), "shadowProjection unaffected");
+		}
+	}
+
+	/**
+	 * {@link FrameUniforms#pureProjectionReversedZeroToOne(Matrix4f)} emits pure diagonal reverse-Z {@code [0, 1]} that
+	 * round-trips through {@code DistantProjection.toOpenGl} back to {@code gbufferProjection} even under nausea.
+	 */
+	@Test
+	void pureProjectionReversedZeroToOneRoundTripsThroughDistantProjection() {
+		FrameUniforms u = new FrameUniforms();
+		TestInputs in = new TestInputs();
+		in.fovY = 70f;
+		in.farPlane = 384f;
+		in.cameraEffects = CameraEffects.composeEffects(
+			new Matrix4f().translate(0.05f, -0.05f, 0f).rotateZ(0.05f),
+			CameraEffects.distortion(0f, 1.0f, 1.0f, 20f, new Matrix4f()),
+			new Matrix4f());
+		frame(u, in, 0.016f);
+
+		Matrix4f revZ = new Matrix4f();
+		u.pureProjectionReversedZeroToOne(revZ);
+		// Pure diagonal perspective (no camera-effect off-diagonals).
+		assertEquals(0f, revZ.m01(), 1e-7f);
+		assertEquals(0f, revZ.m10(), 1e-7f);
+		assertEquals(0f, revZ.m20(), 1e-7f);
+		assertEquals(0f, revZ.m21(), 1e-7f);
+		// Reverse-Z: near (-0.05) -> 1, far (-384) -> 0.
+		assertEquals(1f, (revZ.m22() * -0.05f + revZ.m32()) / (revZ.m23() * -0.05f + revZ.m33()), TOL);
+		assertEquals(0f, (revZ.m22() * -384f + revZ.m32()) / (revZ.m23() * -384f + revZ.m33()), TOL);
+
+		Matrix4f roundTrip = dev.mcms.shaders.runtime.distant.DistantProjection.toOpenGl(revZ);
+		Matrix4f gbufferProj = matAt(block(u), "gbufferProjection");
+		assertTrue(gbufferProj.equals(roundTrip, 1e-5f), "DistantProjection.toOpenGl must recover gbufferProjection");
+	}
+
+	/** Switch-off arm ({@code new FrameUniforms(false)}): keeps pure {@code R_cam} and identity {@code cameraEffects}. */
+	@Test
+	void switchOffArmKeepsPureViewRotationAndIdentityCameraEffects() {
+		Matrix4f viewRot = new Matrix4f().rotateX((float) Math.toRadians(12f)).rotateY((float) Math.toRadians(45f));
+		Matrix4f effects = CameraEffects.composeEffects(
+			new Matrix4f().translate(0.06f, -0.05f, 0f).rotateZ(0.04f),
+			CameraEffects.distortion(0f, 1.0f, 1.0f, 30f, new Matrix4f()),
+			new Matrix4f());
+
+		FrameUniforms u = new FrameUniforms(false);
+		TestInputs in = new TestInputs();
+		in.viewRotation = new Matrix4f(viewRot);
+		in.cameraEffects = new Matrix4f(effects);
+		frame(u, in, 0.016f);
+
+		Matrix4f mv = matAt(block(u), "gbufferModelView");
+		assertTrue(viewRot.equals(mv, 1e-5f), "switch-off gbufferModelView must equal raw viewRotation");
+		float[] fxArr = new float[16];
+		u.cameraEffects(fxArr);
+		assertTrue(new Matrix4f().equals(new Matrix4f().set(fxArr), 1e-6f), "switch-off cameraEffects must be identity");
+		Matrix4f mvOut = new Matrix4f();
+		u.gbufferModelView(mvOut);
+		assertTrue(viewRot.equals(mvOut, 1e-6f), "switch-off gbufferModelView(Matrix4f) must equal raw viewRotation");
 	}
 
 	private static void assertArrayEquals(float[] expected, float[] actual) {

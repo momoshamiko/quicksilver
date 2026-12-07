@@ -10,6 +10,7 @@ import com.seibel.distanthorizons.core.api.internal.rendering.DhRenderState;
 import com.seibel.distanthorizons.core.config.Config;
 import dev.mcms.shaders.runtime.Engine;
 import dev.mcms.shaders.runtime.distant.DistantFrame;
+import org.joml.Matrix4fc;
 import org.jspecify.annotations.Nullable;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
@@ -56,25 +57,44 @@ public final class DistantHorizonsDriver {
 	 * logged once); the frame then has no DH terrain.
 	 */
 	public static boolean renderTerrain(DistantFrame frame) {
-		return renderLayer(frame, false);
+		return renderTerrain(frame, null, null);
+	}
+
+	/**
+	 * DH's opaque terrain of the frame with optional ADR 0012 camera matrices ({@code gbufferModelView} and pure diagonal
+	 * reverse-Z {@code [0, 1]} projection). When either matrix is {@code null}, preserves the pre-ADR matrix flow.
+	 */
+	public static boolean renderTerrain(DistantFrame frame, @Nullable Matrix4fc modelView,
+			@Nullable Matrix4fc pureProjectionRevZ) {
+		return renderLayer(frame, false, modelView, pureProjectionRevZ);
 	}
 
 	/**
 	 * DH's transparent terrain of the frame (plan.md E7, decision 6): DH's deferred call. Returns false when DH is not ready to render.
 	 */
 	public static boolean renderTransparent(DistantFrame frame) {
-		return renderLayer(frame, true);
+		return renderTransparent(frame, null, null);
 	}
 
-	private static boolean renderLayer(DistantFrame frame, boolean transparent) {
-		// The view rotation is the game's while the opaque call runs, inside the level. The transparent call runs in the phase hook (or,
-		// on a fallback frame, after the level in Engine.afterLevel): either way the game's pass is suspended, and the call's draws take
-		// the rotation and DH's model-view state the opaque call left (the transparent call runs only after the opaque one drew this frame).
-		if (!transparent) {
-			frame.setViewRotation(RenderSystem.getModelViewStack());
-			ClientApi.RENDER_STATE.mcModelViewMatrix = McObjectConverter.convert(RenderSystem.getModelViewStack());
-		}
+	/**
+	 * DH's transparent terrain of the frame with optional ADR 0012 camera matrices ({@code gbufferModelView} and pure
+	 * diagonal reverse-Z {@code [0, 1]} projection). When either matrix is {@code null}, preserves the pre-ADR matrix flow.
+	 */
+	public static boolean renderTransparent(DistantFrame frame, @Nullable Matrix4fc modelView,
+			@Nullable Matrix4fc pureProjectionRevZ) {
+		return renderLayer(frame, true, modelView, pureProjectionRevZ);
+	}
+
+	private static boolean renderLayer(DistantFrame frame, boolean transparent, @Nullable Matrix4fc modelView,
+			@Nullable Matrix4fc pureProjectionRevZ) {
+		boolean overrideMatrices = modelView != null && pureProjectionRevZ != null;
 		DhRenderState state = ClientApi.RENDER_STATE;
+		// When camera-effects override is off (switch-off arm or pre-first-frame), preserve the pre-ADR matrix flow:
+		// opaque takes RenderSystem.getModelViewStack() and leaves mcProjectionMatrix untouched; transparent reuses it.
+		if (!overrideMatrices && !transparent) {
+			frame.setViewRotation(RenderSystem.getModelViewStack());
+			state.mcModelViewMatrix = McObjectConverter.convert(RenderSystem.getModelViewStack());
+		}
 		try {
 			state.canRenderOrThrow();
 		} catch (IllegalStateException notReady) {
@@ -90,10 +110,20 @@ public final class DistantHorizonsDriver {
 		if (proxy == null) {
 			return false;
 		}
+		var savedProjection = state.mcProjectionMatrix;
+		var savedModelView = state.mcModelViewMatrix;
 		boolean previousDefer = proxy.getDeferTransparentRendering();
-		proxy.setDeferTransparentRendering(true);
-		engineCall = true;
 		try {
+			if (overrideMatrices) {
+				// ADR 0012: supply gbufferModelView (E * R_cam) and pure diagonal reverse-Z projection for both opaque
+				// and deferred transparent passes so RenderUtil.setDhProjectionMatrix keeps dhProjection diagonal and
+				// distant draws stay locked to near terrain; DH's render state is restored in finally.
+				frame.setViewRotation(modelView);
+				state.mcProjectionMatrix = McObjectConverter.convert(pureProjectionRevZ);
+				state.mcModelViewMatrix = McObjectConverter.convert(modelView);
+			}
+			proxy.setDeferTransparentRendering(true);
+			engineCall = true;
 			if (transparent) {
 				ClientApi.INSTANCE.renderDeferredLodsForShaders();
 			} else {
@@ -102,6 +132,10 @@ public final class DistantHorizonsDriver {
 		} finally {
 			engineCall = false;
 			proxy.setDeferTransparentRendering(previousDefer);
+			if (overrideMatrices) {
+				state.mcProjectionMatrix = savedProjection;
+				state.mcModelViewMatrix = savedModelView;
+			}
 		}
 		return true;
 	}

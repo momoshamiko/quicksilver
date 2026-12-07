@@ -137,7 +137,7 @@ public final class Horizon implements AutoCloseable {
 		int[] layout = sky.groups()[group];
 		Slot slot = this.slots[this.next];
 		this.next = (this.next + 1) % SLOTS;
-		this.frame.gbufferModelView(this.modelView);
+		this.frame.viewRotation(this.modelView);
 		this.frame.fogColor(this.fog);
 		double far = this.frame.farPlane();
 		if (slot.far != far) {
@@ -160,6 +160,7 @@ public final class Horizon implements AutoCloseable {
 		// The phase and the label first: the delegate's phase still holds the last phase of the previous frame at the
 		// clear hook (preview 9 logged the horizon's pass as TRANSLUCENT), and begin() logs the pass with both.
 		delegate.reversedDepth(false);
+		delegate.applyCameraEffects(true);
 		delegate.phase(GbufferPhase.SKY);
 		delegate.notePass("Quicksilver horizon", null);
 		delegate.begin(enc, false);

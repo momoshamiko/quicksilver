@@ -162,11 +162,13 @@ public final class EngineRedirector implements MetalHooks.PassRedirector {
 		if (delegate.kind() == PassKind.SHADOW) {
 			// A shadow window: the pass is the engine's and goes into the shadow targets, whatever its label or colour.
 			this.delegate.reversedDepth(false);
+			this.delegate.applyCameraEffects(false);
 			return shadowRedirect();
 		}
 		if (delegate.kind() != PassKind.GBUFFERS) {
 			// A pass-kind window is open: this pass is the engine's own (the hand).
 			this.delegate.reversedDepth(false);
+			this.delegate.applyCameraEffects(false);
 			return redirectOf(GbufferPhase.TRANSLUCENT, true);
 		}
 		String label = descriptor.label().get();
@@ -190,17 +192,25 @@ public final class EngineRedirector implements MetalHooks.PassRedirector {
 			// The main target's depth becomes the engine's.
 			case "Sky", "Solid", "Main" -> {
 				this.delegate.reversedDepth(false);
+				this.delegate.applyCameraEffects(true);
 				yield redirectOf(phase, true);
 			}
-			// The passes that keep their own depth: the game's convention (cleared to 0.0). With the render scale above 1.0 the
-			// engine's render-size depth for them replaces it, with each pass's own clear or load (ADR 0008).
-			case "Always on top features", "Screen effects", "3d crosshair" -> {
+			// World-camera features that keep their own depth (cleared to 0.0, reversed convention; ADR 0008 render-size depth).
+			case "Always on top features" -> {
 				this.delegate.reversedDepth(true);
+				this.delegate.applyCameraEffects(true);
+				yield this.overlayDepth != 0 ? overlayRedirectOf(phase) : redirectOf(phase, false);
+			}
+			// 3D HUD passes (GameRenderer.render3dHud) keep their own depth and use the un-bobbed HUD projection (ADR 0012).
+			case "Screen effects", "3d crosshair" -> {
+				this.delegate.reversedDepth(true);
+				this.delegate.applyCameraEffects(false);
 				yield this.overlayDepth != 0 ? overlayRedirectOf(phase) : redirectOf(phase, false);
 			}
 			// "See through features" has no depth attachment; the pass keeps none.
 			default -> {
 				this.delegate.reversedDepth(false);
+				this.delegate.applyCameraEffects(true);
 				yield redirectOf(phase, false);
 			}
 		};
@@ -230,6 +240,7 @@ public final class EngineRedirector implements MetalHooks.PassRedirector {
 			return null;
 		}
 		this.delegate.reversedDepth(false);
+		this.delegate.applyCameraEffects(false);
 		this.delegate.phase(phase);
 		MetalHooks.Redirect redirect = this.distantRedirects[phase.ordinal()];
 		if (redirect == null || redirect.colors() != colors) {
@@ -310,6 +321,8 @@ public final class EngineRedirector implements MetalHooks.PassRedirector {
 			throw new IllegalStateException("the shadow depth map (shadowtex0) is not created: refusing to draw the"
 				+ " shadow pass into the main targets");
 		}
+		this.delegate.reversedDepth(false);
+		this.delegate.applyCameraEffects(false);
 		long[] colors = targets.colours(this.shadowScratch);
 		int size = targets.resolution();
 		float[][] clears = targets.takeClears();

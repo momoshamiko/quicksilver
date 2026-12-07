@@ -121,9 +121,10 @@ public final class FrameUniforms {
 		new Std140.Member("playerLookVector", "vec3"),
 		new Std140.Member("playerBodyVector", "vec3"),
 		// --- Matrices in OpenGL's convention (ADR 0006 section 2: the engine supplies its own GL projection; the
-		// game's is zero-to-one and reversed). gbufferProjection is built from the camera's vertical FOV, the aspect,
-		// near 0.05 and the game's far plane; gbufferModelView is the camera's view matrix (no bobbing: that is applied
-		// per draw). Previous values are the previous frame's.
+		// game's is zero-to-one and reversed). gbufferProjection is a pure diagonal perspective matrix built from the
+		// camera's vertical FOV, the aspect, near 0.05 and the game's far plane; gbufferModelView is the camera's view
+		// rotation left-multiplied by the frame's camera effects (bobHurt * bobView * distortion, ADR 0012; pure view
+		// rotation when cameraEffectsInModelView is disabled). Previous values are the previous frame's.
 		new Std140.Member("gbufferModelView", "mat4"),
 		new Std140.Member("gbufferModelViewInverse", "mat4"),
 		new Std140.Member("gbufferProjection", "mat4"),
@@ -210,6 +211,7 @@ public final class FrameUniforms {
 
 	private static final Map<String, Integer> OFFSETS = offsets();
 
+	private final boolean cameraEffectsInModelView;
 	private final ByteBuffer block;
 	// Engine clock state.
 	private long lastNanos = -1;
@@ -239,11 +241,14 @@ public final class FrameUniforms {
 	/** The block atlas's size for the custom uniforms' atlasSize (set per frame by {@link #setBlockAtlas}). */
 	private int blockAtlasWidth, blockAtlasHeight;
 	// Matrix scratch (preallocated; no allocation on the frame path).
+	private final Matrix4f rawViewRotation = new Matrix4f();
+	private final Matrix4f activeCameraEffects = new Matrix4f();
 	private final Matrix4f modelView = new Matrix4f();
 	private final Matrix4f projection = new Matrix4f();
 	private final Matrix4f prevModelView = new Matrix4f();
 	private final Matrix4f prevProjection = new Matrix4f();
 	private final Matrix4f inverse = new Matrix4f();
+	private final float[] revZScratch = new float[16];
 	/**
 	 * The frame's Distant Horizons values (QsDh, engine-pack-format.md section 17): {@link #update} sets the values Iris
 	 * 1.11.7 gives while DH draws nothing (measured with mcms-uniforms, 2026-11-16: both planes 0.01, dhProjection and its
@@ -275,8 +280,20 @@ public final class FrameUniforms {
 	private static boolean frameHoldLogged;
 	private static final float[] ZERO9 = new float[9];
 
-	/** One instance per engine run; the block buffer is preallocated here. */
+	/** One instance per engine run; the block buffer is preallocated here (camera effects enabled by default, ADR 0012). */
 	public FrameUniforms() {
+		this(true);
+	}
+
+	/**
+	 * One instance per engine run with explicit control over whether camera effects ({@code bobHurt * bobView * distortion},
+	 * ADR 0012) are composed into {@code gbufferModelView} and served via {@link #cameraEffects(float[])}.
+	 *
+	 * @param cameraEffectsInModelView {@code true} to apply camera effects in {@code gbufferModelView}, {@code false} for
+	 *                                 the pre-ADR path (pure {@code viewRotation} and identity camera effects)
+	 */
+	public FrameUniforms(boolean cameraEffectsInModelView) {
+		this.cameraEffectsInModelView = cameraEffectsInModelView;
 		this.block = ByteBuffer.allocate(size()).order(ByteOrder.LITTLE_ENDIAN);
 	}
 
@@ -457,16 +474,22 @@ public final class FrameUniforms {
 		putVec3("cameraPositionFract", prevFractX, prevFractY, prevFractZ);
 		putInt3("cameraPositionInt", prevIntX, prevIntY, prevIntZ);
 		putFloat("eyeAltitude", (float) cy);
-		// --- Matrices (OpenGL convention): gbufferModelView is the camera's view rotation captured for this frame
-		// (player space to view space, no camera translation; Iris "Matrices"); gbufferProjection is built from the
-		// camera's vertical FOV, the aspect, near 0.05 and the game's far plane. Both are set, not multiplied into
-		// the previous frame's matrices.
+		// --- Matrices (OpenGL convention): gbufferModelView is cameraEffects * viewRotation captured for this frame
+		// (ADR 0012: feet-to-eye camera effects plus view rotation; pure viewRotation when disabled); gbufferProjection
+		// is a pure diagonal perspective matrix built from the camera's vertical FOV, the aspect, near 0.05 and the
+		// game's far plane. Both are set, not multiplied into the previous frame's matrices.
 		look.set(in.lookX(), in.lookY(), in.lookZ());
 		if (!firstFrame) {
 			prevModelView.set(modelView);
 			prevProjection.set(projection);
 		}
-		modelView.set(in.viewRotation());
+		rawViewRotation.set(in.viewRotation());
+		if (this.cameraEffectsInModelView && in.cameraEffects() != null) {
+			activeCameraEffects.set(in.cameraEffects());
+		} else {
+			activeCameraEffects.identity();
+		}
+		CameraEffects.composeModelView(activeCameraEffects, rawViewRotation, this.cameraEffectsInModelView, modelView);
 		projection.setPerspective((float) Math.toRadians(in.fovY()), aspect, NEAR, in.farPlane());
 		this.farPlane = in.farPlane();
 		if (firstFrame) {
@@ -499,11 +522,15 @@ public final class FrameUniforms {
 			(float) (-Math.sin(theta) * Math.sin(phi)));
 		sunDir.set(vec);
 		moonDir.set(vec).negate();
-		// The shadow camera looks along the light's world direction (before the view transform above).
+		// The shadow camera looks along the light's world direction (before the view transform below).
 		shadowLightWorld.set(sunAngle < 0.5f ? sunDir : moonDir);
 		shadow.update(cx, cy, cz, shadowLightWorld.x, shadowLightWorld.y, shadowLightWorld.z);
-		modelView.transformDirection(sunDir).mul(100f);
-		modelView.transformDirection(moonDir).mul(100f);
+		// ADR 0012: sunPosition and moonPosition transform as points at distance 100 (gbufferModelView * vec4(dir * 100, 1)),
+		// while upPosition transforms as an unnormalized direction (gbufferModelView * vec4(0, 100, 0, 0)).
+		sunDir.mul(100f);
+		modelView.transformPosition(sunDir);
+		moonDir.mul(100f);
+		modelView.transformPosition(moonDir);
 		Vector3f shadowLight = sunAngle < 0.5f ? sunDir : moonDir;
 		upDir.set(0f, 1f, 0f);
 		modelView.transformDirection(upDir).mul(100f);
@@ -636,13 +663,68 @@ public final class FrameUniforms {
 	}
 
 	/**
-	 * Copies the frame's view rotation (the matrix {@code gbufferModelView} holds, captured at the last {@link #update})
-	 * into {@code out[0..15]}, column-major, without allocating. The horizon draw (plan.md E4) reads it as its model-view.
+	 * Copies the frame's {@code gbufferModelView} ({@code cameraEffects * viewRotation}, captured at the last
+	 * {@link #update}) into {@code out[0..15]}, column-major, without allocating.
 	 *
 	 * @param out the 16 floats the matrix is written to
 	 */
 	public void gbufferModelView(float[] out) {
 		this.modelView.get(out);
+	}
+
+	/**
+	 * Whether at least one frame has been updated ({@link #update}). False before the first update, while
+	 * {@code projection} is still the uninitialized identity matrix.
+	 */
+	public boolean hasFrame() {
+		return this.hasPrevious;
+	}
+
+	/**
+	 * Copies the raw camera view rotation ({@code R_cam}, without camera effects, captured at the last {@link #update})
+	 * into {@code out[0..15]}, column-major, without allocating. The horizon draw writes this into
+	 * {@code DynamicTransforms} so {@code GbufferDelegate} applies the frame's camera effects once (ADR 0012).
+	 *
+	 * @param out the 16 floats the matrix is written to
+	 */
+	public void viewRotation(float[] out) {
+		this.rawViewRotation.get(out);
+	}
+
+	/**
+	 * Copies the frame's active camera effects matrix ({@code bobHurt * bobView * distortion}, or identity when
+	 * {@code cameraEffectsInModelView} is disabled) into {@code out[0..15]}, column-major, without allocating.
+	 *
+	 * @param out the 16 floats the matrix is written to
+	 */
+	public void cameraEffects(float[] out) {
+		this.activeCameraEffects.get(out);
+	}
+
+	/**
+	 * Copies the frame's {@code gbufferModelView} ({@code cameraEffects * viewRotation}) into {@code out} without
+	 * allocating (ADR 0012, for Distant Horizons).
+	 *
+	 * @param out destination matrix
+	 */
+	public void gbufferModelView(Matrix4f out) {
+		out.set(this.modelView);
+	}
+
+	/**
+	 * Copies the frame's pure diagonal {@code gbufferProjection} converted to reverse-Z {@code [0, 1]} depth convention
+	 * into {@code out} without allocating (ADR 0012, for Distant Horizons' {@code mcProjectionMatrix}). Each column's z
+	 * row becomes {@code 0.5 * (w - z)}, matching {@code GbufferDelegate.toReversedZeroToOne} and round-tripping through
+	 * {@code DistantProjection.toOpenGl}.
+	 *
+	 * @param out destination matrix
+	 */
+	public void pureProjectionReversedZeroToOne(Matrix4f out) {
+		this.projection.get(this.revZScratch);
+		for (int column = 0; column < 4; column++) {
+			this.revZScratch[4 * column + 2] = 0.5f * (this.revZScratch[4 * column + 3] - this.revZScratch[4 * column + 2]);
+		}
+		out.set(this.revZScratch);
 	}
 
 	/** The far plane in blocks the frame's projection was built with (the game's {@code depthFar}). */
