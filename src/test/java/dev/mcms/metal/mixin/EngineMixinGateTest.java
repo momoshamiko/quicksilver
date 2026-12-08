@@ -30,11 +30,14 @@ class EngineMixinGateTest {
 		assertTrue(McmsMetalMixinPlugin.engineMixinApplies("SodiumEngineGlobalUniformsMixin", "0.9.3+mc26.3"));
 		assertTrue(McmsMetalMixinPlugin.engineMixinApplies("SodiumEngineStartMixin", "0.9.4-beta.3"));
 		assertTrue(McmsMetalMixinPlugin.engineMixinApplies("SodiumEngineGlobalUniformsMixin", "0.9.4-beta.3+mc26.3"));
+		assertTrue(McmsMetalMixinPlugin.engineMixinApplies("SodiumEngineStartMixin", "0.9.4"));
+		assertTrue(McmsMetalMixinPlugin.engineMixinApplies("SodiumEngineGlobalUniformsMixin", "0.9.4+mc26.3"));
 		assertTrue(McmsMetalMixinPlugin.engineMixinApplies("SodiumEngineStartMixin", "0.9.3-beta.1+mc26.3"),
 			"the build part after + does not decide");
 		assertTrue(McmsMetalMixinPlugin.engineMixinApplies("SodiumEngineSectionGraphVersionMixin", "0.9.3"),
 			"the section graph version hook follows the Sodium allow-list");
 		assertTrue(McmsMetalMixinPlugin.engineMixinApplies("SodiumEngineSectionGraphVersionMixin", "0.9.4-beta.3"));
+		assertTrue(McmsMetalMixinPlugin.engineMixinApplies("SodiumEngineSectionGraphVersionMixin", "0.9.4"));
 		assertTrue(McmsMetalMixinPlugin.engineMixinApplies("SodiumEngineSectionGraphVersionMixin", "0.9.3-beta.1"));
 		assertFalse(McmsMetalMixinPlugin.engineMixinApplies("SodiumEngineSectionGraphVersionMixin", "0.9.4-beta.2"),
 			"an unchecked 0.9.4 prerelease keeps the engine's Sodium hooks off");
@@ -117,12 +120,15 @@ class EngineMixinGateTest {
 		assertTrue(McmsMetalMixinPlugin.mixinApplies("SodiumSharedArenaMixin", "0.9.3-beta.4+mc26.3", null, true, false, true));
 		assertFalse(McmsMetalMixinPlugin.mixinApplies("SodiumSharedArenaMixin", "0.9.3-beta.1", null, false, false, true),
 			"without Sodium loaded there is no BufferArena to release");
+		assertFalse(McmsMetalMixinPlugin.mixinApplies("SodiumSharedArenaMixin", "0.9.4+mc26.3", null, true, false, true));
+		assertFalse(McmsMetalMixinPlugin.mixinApplies("SodiumSingleOwnerArenaMixin", "0.9.4", null, true, false, true));
 		assertFalse(McmsMetalMixinPlugin.mixinApplies("SodiumBufferArenaAccessor", "0.9.4", null, true, false, true));
 		assertFalse(McmsMetalMixinPlugin.mixinApplies("SodiumSharedArenaMixin", "0.9.4-beta.3+mc26.3", null, true, false, true));
 		assertFalse(McmsMetalMixinPlugin.mixinApplies("SodiumSingleOwnerArenaMixin", "0.9.4-beta.3", null, true, false, true));
 		assertFalse(McmsMetalMixinPlugin.mixinApplies("SodiumBufferArenaAccessor", "0.9.4-beta.3", null, true, false, true));
 		assertTrue(McmsMetalMixinPlugin.mixinApplies("SodiumDrawBackendMixin", "0.9.3", null, true, false, true));
 		assertTrue(McmsMetalMixinPlugin.mixinApplies("SodiumDrawBackendMixin", "0.9.4-beta.3+mc26.3", null, true, false, true));
+		assertTrue(McmsMetalMixinPlugin.mixinApplies("SodiumDrawBackendMixin", "0.9.4+mc26.3", null, true, false, true));
 		assertTrue(McmsMetalMixinPlugin.mixinApplies("SodiumDrawBackendMixin", "0.9.4", null, true, false, true));
 	}
 }

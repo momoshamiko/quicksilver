@@ -153,6 +153,11 @@ final class MixinAuditTest {
 	}
 
 	@Test
+	void theSodiumMixinsFollowTheRulesAgainstSodium094() throws IOException {
+		auditSodiumPass("mcms.audit.sodium094", "0.9.4");
+	}
+
+	@Test
 	void theSodiumMixinsFollowTheRulesAgainstSodium094Beta3() throws IOException {
 		auditSodiumPass("mcms.audit.sodium094Beta3", "0.9.4-beta.3");
 	}

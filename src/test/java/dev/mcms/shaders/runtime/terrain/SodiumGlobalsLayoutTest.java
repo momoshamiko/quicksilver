@@ -99,6 +99,30 @@ class SodiumGlobalsLayoutTest {
 	}
 
 	@Test
+	void release094DeclaresTheCameraOffsetAt144AndMatches093() throws Exception {
+		String jar = System.getProperty("mcms.test.sodium.094");
+		assumeTrue(jar != null, "the 0.9.4 jar path was not set");
+		String text = readGlobals(jar);
+		SodiumGlobals globals = SodiumGlobals.parse(text);
+		assertTrue(globals.problems().isEmpty(), () -> String.join("; ", globals.problems()));
+		assertEquals(144L, globals.cameraOffsetAt());
+		assertEquals(200, globals.size());
+		assertEquals(0L, globals.offsetOf("u_ProjectionMatrix"));
+		assertEquals(64L, globals.offsetOf("u_ModelViewMatrix"));
+		assertEquals(128L, globals.offsetOf("u_FogColor"));
+		assertEquals(160L, globals.offsetOf("u_EnvironmentFog"));
+		assertEquals(168L, globals.offsetOf("u_RenderFog"));
+		assertEquals(176L, globals.offsetOf("u_TexelSize"));
+		assertEquals(184L, globals.offsetOf("u_TexCoordShrink"));
+		assertEquals(192L, globals.offsetOf("u_FadePeriodInv"));
+		assertEquals(196L, globals.offsetOf("u_UseRGSS"));
+		String jar093 = System.getProperty("mcms.test.sodium.093");
+		if (jar093 != null) {
+			assertEquals(readGlobals(jar093), text, "globals.glsl matches Sodium 0.9.3");
+		}
+	}
+
+	@Test
 	void aBlockThatLacksARequiredFieldReportsTheProblem() {
 		SodiumGlobals globals = SodiumGlobals.parse("""
 			layout(std140) uniform u_Globals {

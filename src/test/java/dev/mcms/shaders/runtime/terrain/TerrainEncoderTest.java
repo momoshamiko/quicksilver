@@ -40,6 +40,18 @@ class TerrainEncoderTest {
 	private static final float[][] SQUARE_UV = { { 0.1f, 0.9f }, { 0.9f, 0.9f }, { 0.9f, 0.1f }, { 0.1f, 0.1f } };
 
 	@Test
+	void theTwentyCompactBytesAreBitIdenticalToSodiumsEncoderOn094() throws Exception {
+		String jar = System.getProperty("mcms.test.sodium.094");
+		assumeTrue(jar != null, "the 0.9.4 jar path was not set");
+		for (float texelBias = 0; texelBias <= 1; texelBias += 0.25f) {
+			TerrainVertex[] quad = quad(POSITIONS, UVS, texelBias);
+			byte[] mine = write(new TerrainEncoder(), quad, 0x25, 42);
+			byte[] sodium = writeSodiumFromJar(jar, quad, 0x25, 42);
+			assertCompactBytesEqual(sodium, mine, "0.9.4, bias " + texelBias);
+		}
+	}
+
+	@Test
 	void theTwentyCompactBytesAreBitIdenticalToSodiumsEncoderOn094Beta3() throws Exception {
 		String jar = System.getProperty("mcms.test.sodium.094beta3");
 		assumeTrue(jar != null, "the 0.9.4-beta.3 jar path was not set");

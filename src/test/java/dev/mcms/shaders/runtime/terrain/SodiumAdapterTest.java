@@ -26,6 +26,10 @@ class SodiumAdapterTest {
 		assertTrue(SodiumAdapter.allowedRelease("0.9.3"));
 		assertTrue(SodiumAdapter.allowedRelease("0.9.4-beta.3+mc26.3"));
 		assertTrue(SodiumAdapter.allowedRelease("0.9.4-beta.3"));
+		assertTrue(SodiumAdapter.allowedRelease("0.9.4+mc26.3"));
+		assertTrue(SodiumAdapter.allowedRelease("0.9.4"));
+		assertTrue(SodiumAdapter.usesCameraOffsetShape("0.9.4+mc26.3"));
+		assertTrue(SodiumAdapter.usesCameraOffsetShape("0.9.4"));
 		assertTrue(SodiumAdapter.usesCameraOffsetShape("0.9.4-beta.3+mc26.3"));
 		assertTrue(SodiumAdapter.usesCameraOffsetShape("0.9.4-beta.3"));
 		assertTrue(SodiumAdapter.usesCameraOffsetShape("0.9.3+mc26.3"));
@@ -36,9 +40,12 @@ class SodiumAdapterTest {
 		assertFalse(SodiumAdapter.needsArenaLeakWorkaround("0.9.3+mc26.3"));
 		assertFalse(SodiumAdapter.needsArenaLeakWorkaround("0.9.4-beta.3+mc26.3"));
 		assertFalse(SodiumAdapter.needsArenaLeakWorkaround("0.9.4-beta.3"));
+		assertFalse(SodiumAdapter.needsArenaLeakWorkaround("0.9.4+mc26.3"));
+		assertFalse(SodiumAdapter.needsArenaLeakWorkaround("0.9.4"));
 		assertFalse(SodiumAdapter.allowedRelease("0.9.4-beta.2+mc26.3"));
 		assertFalse(SodiumAdapter.allowedRelease("0.9.3-beta.2+mc26.3"));
 		assertFalse(SodiumAdapter.allowedRelease("0.9.3-beta.4"));
+		assertFalse(SodiumAdapter.allowedRelease("0.9.5+mc26.3"));
 		assertFalse(SodiumAdapter.allowedRelease("0.10.0"));
 		assertFalse(SodiumAdapter.allowedRelease(null));
 	}
@@ -51,12 +58,23 @@ class SodiumAdapterTest {
 			assertTrue(SodiumAdapter.needsArenaLeakWorkaround(release), release);
 		}
 		// Stable 0.9.3 and later share the fixed code; the older lines and the 0.9.2 prereleases were not checked.
-		for (String release : new String[] {"0.9.1", "0.8.0", "0.9.2-beta.1", "0.9.3", "0.9.3+mc26.3", "0.9.4", "0.9.4-beta.1",
-			"0.9.4-beta.3", "0.9.4-beta.3+mc26.3", "0.10.0", "0.10.0-alpha.1"}) {
+		for (String release : new String[] {"0.9.1", "0.8.0", "0.9.2-beta.1", "0.9.3", "0.9.3+mc26.3", "0.9.4", "0.9.4+mc26.3",
+			"0.9.4-beta.1", "0.9.4-beta.3", "0.9.4-beta.3+mc26.3", "0.10.0", "0.10.0-alpha.1"}) {
 			assertFalse(SodiumAdapter.needsArenaLeakWorkaround(release), release);
 		}
 		assertFalse(SodiumAdapter.needsArenaLeakWorkaround(null));
 		assertFalse(SodiumAdapter.needsArenaLeakWorkaround("beta"), "a word that is not a release gets no workaround");
+	}
+
+	@Test
+	void the094MembersResolveFromItsJar() throws Exception {
+		String jar = System.getProperty("mcms.test.sodium.094");
+		assumeTrue(jar != null, "the 0.9.4 jar path was not set");
+		try (ChildFirst loader = new ChildFirst("sodium-094", new URL[] { new java.io.File(jar).toURI().toURL() })) {
+			SodiumAdapter.Lookup rel = SodiumAdapter.members("0.9.4", loader);
+			assertTrue(rel.present(), () -> "lookup failed: " + rel.failure());
+			assertFalse(SodiumAdapter.members("0.9.3-beta.1", loader).present());
+		}
 	}
 
 	@Test
