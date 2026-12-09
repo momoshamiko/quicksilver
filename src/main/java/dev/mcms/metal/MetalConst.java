@@ -10,6 +10,7 @@ import com.mojang.renderpearl.api.pipeline.BlendFactor;
 import com.mojang.renderpearl.api.pipeline.BlendOp;
 import com.mojang.renderpearl.api.pipeline.CompareOp;
 import com.mojang.renderpearl.api.pipeline.PrimitiveTopology;
+import com.mojang.renderpearl.api.pipeline.StencilTest;
 import com.mojang.renderpearl.api.textures.AddressMode;
 import com.mojang.renderpearl.api.textures.FilterMode;
 
@@ -137,6 +138,19 @@ final class MetalConst {
 			case NOT_EQUAL -> 5;
 			case GREATER_THAN_OR_EQUAL -> 6;
 			case ALWAYS_PASS -> 7;
+		};
+	}
+
+	static int stencilOp(StencilTest.Op op) {
+		return switch (op) {
+			case KEEP -> 0;
+			case ZERO -> 1;
+			case REPLACE -> 2;
+			case INCREMENT_CLAMP -> 3;
+			case DECREEMENT_CLAMP -> 4;
+			case INVERT -> 5;
+			case INCREMENT_WRAP -> 6;
+			case DECREMENT_WRAP -> 7;
 		};
 	}
 

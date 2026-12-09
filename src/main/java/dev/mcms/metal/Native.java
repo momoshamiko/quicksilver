@@ -52,7 +52,11 @@ final class Native {
 	private static final MethodHandle SAMPLER_NEW = fn("mc_sampler_new", false, JAVA_LONG, JAVA_LONG, JAVA_INT, JAVA_INT, JAVA_INT, JAVA_INT, JAVA_INT, JAVA_INT, JAVA_FLOAT);
 	private static final MethodHandle LIBRARY_NEW = fn("mc_library_new", false, JAVA_LONG, JAVA_LONG, JAVA_LONG, JAVA_LONG, JAVA_INT);
 	private static final MethodHandle PIPELINE_NEW = fn("mc_pipeline_new", false, JAVA_LONG, JAVA_LONG, JAVA_LONG, JAVA_LONG, JAVA_LONG, JAVA_LONG, JAVA_LONG, JAVA_LONG, JAVA_INT);
+	private static final MethodHandle PIPELINE_NEW_STENCIL = fn("mc_pipeline_new_stencil", false, JAVA_LONG, JAVA_LONG, JAVA_LONG, JAVA_LONG, JAVA_LONG, JAVA_LONG, JAVA_LONG, JAVA_INT, JAVA_LONG, JAVA_INT);
 	private static final MethodHandle DEPTH_STATE_NEW = fn("mc_depth_state_new", false, JAVA_LONG, JAVA_LONG, JAVA_INT, JAVA_INT);
+	private static final MethodHandle DEPTH_STATE_STENCIL_NEW = fn("mc_depth_state_stencil_new", false, JAVA_LONG, JAVA_LONG, JAVA_INT, JAVA_INT,
+		JAVA_INT, JAVA_INT, JAVA_INT, JAVA_INT, JAVA_INT, JAVA_INT,
+		JAVA_INT, JAVA_INT, JAVA_INT, JAVA_INT, JAVA_INT, JAVA_INT);
 	private static final MethodHandle ENC_NEW = fn("mc_enc_new", false, JAVA_LONG, JAVA_LONG);
 	private static final MethodHandle ENC_COMMIT = fn("mc_enc_commit", false, JAVA_LONG, JAVA_LONG);
 	private static final MethodHandle ENC_COMMIT_EARLY = fn("mc_enc_commit_early", false, null, JAVA_LONG);
@@ -95,6 +99,9 @@ final class Native {
 	private static final MethodHandle BLIT_GENERATE_MIPMAPS = fn("mc_blit_generate_mipmaps", false, JAVA_INT, JAVA_LONG, JAVA_LONG);
 	private static final MethodHandle RENDER_BEGIN = fn("mc_render_begin", false, JAVA_INT,
 		JAVA_LONG, JAVA_INT, JAVA_LONG, JAVA_LONG, JAVA_LONG, JAVA_INT, JAVA_FLOAT, JAVA_INT, JAVA_INT);
+	private static final MethodHandle RENDER_BEGIN_FULL = fn("mc_render_begin_full", false, JAVA_INT,
+		JAVA_LONG, JAVA_INT, JAVA_LONG, JAVA_LONG, JAVA_LONG, JAVA_INT, JAVA_FLOAT, JAVA_LONG, JAVA_INT, JAVA_INT, JAVA_INT, JAVA_INT);
+	private static final MethodHandle CLEAR_STENCIL = fn("mc_clear_stencil", false, null, JAVA_LONG, JAVA_LONG, JAVA_INT);
 	private static final MethodHandle DISCARD = fn("mc_discard", true, null, JAVA_LONG, JAVA_LONG);
 	private static final MethodHandle R_PIPELINE = fn("mc_r_pipeline", true, null, JAVA_LONG, JAVA_LONG, JAVA_LONG, JAVA_INT, JAVA_INT, JAVA_FLOAT, JAVA_FLOAT, JAVA_INT);
 	private static final MethodHandle R_PIPELINE_W = fn("mc_r_pipeline_w", true, null, JAVA_LONG, JAVA_LONG, JAVA_LONG, JAVA_INT, JAVA_INT, JAVA_FLOAT, JAVA_FLOAT, JAVA_INT, JAVA_INT);
@@ -103,6 +110,8 @@ final class Native {
 	private static final MethodHandle R_BYTES = fn("mc_r_bytes", true, null, JAVA_LONG, JAVA_INT, JAVA_LONG, JAVA_INT);
 	private static final MethodHandle R_TEXTURE = fn("mc_r_texture", true, null, JAVA_LONG, JAVA_INT, JAVA_LONG);
 	private static final MethodHandle R_SCISSOR = fn("mc_r_scissor", true, null, JAVA_LONG, JAVA_INT, JAVA_INT, JAVA_INT, JAVA_INT);
+	private static final MethodHandle R_VIEWPORT = fn("mc_r_viewport", true, null, JAVA_LONG, JAVA_INT, JAVA_INT, JAVA_INT, JAVA_INT);
+	private static final MethodHandle R_STENCIL_REF = fn("mc_r_stencil_ref", true, null, JAVA_LONG, JAVA_INT, JAVA_INT);
 	private static final MethodHandle R_INDEX = fn("mc_r_index", true, null, JAVA_LONG, JAVA_LONG, JAVA_INT);
 	private static final MethodHandle R_USE = fn("mc_r_use", true, null, JAVA_LONG, JAVA_LONG);
 	private static final MethodHandle GPU_ADDRESS = fn("mc_buffer_gpu_address", true, JAVA_LONG, JAVA_LONG);
@@ -210,7 +219,19 @@ final class Native {
 	static long samplerNew(long ctx, int u, int v, int min, int mag, int mip, int aniso, float maxLod) { try { long h = (long) SAMPLER_NEW.invokeExact(ctx, u, v, min, mag, mip, aniso, maxLod); return h; } catch (Throwable t) { throw rethrow(t); } }
 	static long libraryNew(long ctx, long source, long err, int errCap) { try { long h = (long) LIBRARY_NEW.invokeExact(ctx, source, err, errCap); return h; } catch (Throwable t) { throw rethrow(t); } }
 	static long pipelineNew(long ctx, long vlib, long vname, long flib, long fname, long desc, long err, int errCap) { try { long h = (long) PIPELINE_NEW.invokeExact(ctx, vlib, vname, flib, fname, desc, err, errCap); return h; } catch (Throwable t) { throw rethrow(t); } }
+	static long pipelineNewStencil(long ctx, long vlib, long vname, long flib, long fname, long desc, int stencilFormat, long err, int errCap) { try { long h = (long) PIPELINE_NEW_STENCIL.invokeExact(ctx, vlib, vname, flib, fname, desc, stencilFormat, err, errCap); return h; } catch (Throwable t) { throw rethrow(t); } }
 	static long depthStateNew(long ctx, int compare, int write) { try { long h = (long) DEPTH_STATE_NEW.invokeExact(ctx, compare, write); return h; } catch (Throwable t) { throw rethrow(t); } }
+	static long depthStateStencilNew(long ctx, int compare, int write,
+			int frontCompare, int frontFail, int frontDepthFail, int frontPass, int frontReadMask, int frontWriteMask,
+			int backCompare, int backFail, int backDepthFail, int backPass, int backReadMask, int backWriteMask) {
+		try {
+			return (long) DEPTH_STATE_STENCIL_NEW.invokeExact(ctx, compare, write,
+				frontCompare, frontFail, frontDepthFail, frontPass, frontReadMask, frontWriteMask,
+				backCompare, backFail, backDepthFail, backPass, backReadMask, backWriteMask);
+		} catch (Throwable t) {
+			throw rethrow(t);
+		}
+	}
 	static long encNew(long ctx) { try { return (long) ENC_NEW.invokeExact(ctx); } catch (Throwable t) { throw rethrow(t); } }
 	static long encCommit(long enc) { try { long c = (long) ENC_COMMIT.invokeExact(enc); return c; } catch (Throwable t) { throw rethrow(t); } }
 	static void encCommitEarly(long enc) { try { ENC_COMMIT_EARLY.invokeExact(enc); } catch (Throwable t) { throw rethrow(t); } }
@@ -259,6 +280,8 @@ final class Native {
 	static int blitGenerateMipmaps(long enc, long texture) { try { return (int) BLIT_GENERATE_MIPMAPS.invokeExact(enc, texture); } catch (Throwable t) { throw rethrow(t); } }
 	/** 0: opened a new render encoder; 1: continued the open one (same attachments); 2: continued it after clearing depth in place. */
 	static int renderBegin(long enc, int count, long colors, long clears, long depth, int clearDepth, float depthValue, int w, int h) { try { return (int) RENDER_BEGIN.invokeExact(enc, count, colors, clears, depth, clearDepth, depthValue, w, h); } catch (Throwable t) { throw rethrow(t); } }
+	static int renderBeginFull(long enc, int count, long colors, long clears, long depth, int depthLoad, float depthValue, long stencil, int stencilLoad, int stencilValue, int w, int h) { try { return (int) RENDER_BEGIN_FULL.invokeExact(enc, count, colors, clears, depth, depthLoad, depthValue, stencil, stencilLoad, stencilValue, w, h); } catch (Throwable t) { throw rethrow(t); } }
+	static void clearStencil(long enc, long stencil, int value) { try { CLEAR_STENCIL.invokeExact(enc, stencil, value); } catch (Throwable t) { throw rethrow(t); } }
 	static void discard(long enc, long texture) { try { DISCARD.invokeExact(enc, texture); } catch (Throwable t) { throw rethrow(t); } }
 	static void pipeline(long enc, long pso, long depth, int cull, int wireframe, float biasConstant, float biasSlope, int primitive) { try { R_PIPELINE.invokeExact(enc, pso, depth, cull, wireframe, biasConstant, biasSlope, primitive); } catch (Throwable t) { throw rethrow(t); } }
 	static void pipelineW(long enc, long pso, long depth, int cull, int wireframe, float biasConstant, float biasSlope, int primitive, int ccw) { try { R_PIPELINE_W.invokeExact(enc, pso, depth, cull, wireframe, biasConstant, biasSlope, primitive, ccw); } catch (Throwable t) { throw rethrow(t); } }
@@ -271,6 +294,8 @@ final class Native {
 		try { R_TEXTURE.invokeExact(enc, index, texture); } catch (Throwable t) { throw rethrow(t); }
 	}
 	static void scissor(long enc, int x, int y, int w, int h) { try { R_SCISSOR.invokeExact(enc, x, y, w, h); } catch (Throwable t) { throw rethrow(t); } }
+	static void viewport(long enc, int x, int y, int w, int h) { try { R_VIEWPORT.invokeExact(enc, x, y, w, h); } catch (Throwable t) { throw rethrow(t); } }
+	static void stencilRef(long enc, int frontRef, int backRef) { try { R_STENCIL_REF.invokeExact(enc, frontRef, backRef); } catch (Throwable t) { throw rethrow(t); } }
 	static void index(long enc, long buffer, int intIndices) { try { R_INDEX.invokeExact(enc, buffer, intIndices); } catch (Throwable t) { throw rethrow(t); } }
 	static void useResource(long enc, long buffer) { try { R_USE.invokeExact(enc, buffer); } catch (Throwable t) { throw rethrow(t); } }
 	static long gpuAddress(long buffer) { try { return (long) GPU_ADDRESS.invokeExact(buffer); } catch (Throwable t) { throw rethrow(t); } }

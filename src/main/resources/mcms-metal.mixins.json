@@ -63,6 +63,7 @@
 		"SodiumEngineSectionGraphVersionMixin",
 		"SodiumEngineCullingMixin",
 		"SodiumEngineFogCullMixin",
+		"SodiumEngineImprovedFogMixin",
 		"SodiumEngineRenderRegionMixin",
 		"SodiumEngineEntityCullMixin",
 		"SodiumEngineLevelSliceMixin",

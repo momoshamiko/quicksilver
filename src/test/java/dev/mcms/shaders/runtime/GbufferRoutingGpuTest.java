@@ -4,8 +4,8 @@ package dev.mcms.shaders.runtime;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assumptions.assumeTrue;
 
-import com.mojang.renderpearl.api.pipeline.RenderPipeline;
-import com.mojang.renderpearl.api.vertex.VertexFormat;
+import com.mojang.blaze3d.pipeline.RenderPipeline;
+import com.mojang.blaze3d.vertex.VertexFormat;
 import dev.mcms.shaders.metal.HeadlessGpu;
 import dev.mcms.shaders.pack.DimensionPrograms;
 import dev.mcms.shaders.pack.PackModel;
@@ -58,6 +58,11 @@ import org.junit.jupiter.api.Test;
  * results/2026-11-19-ril562-alpharef), so the variants of {@code cutout_terrain}, {@code cutout_terrain_multidraw}
  * and Sodium's {@code cutout_terrain} read {@code stage=8} (10 before): 6 lines in the mcms-classes dump and 30 in the
  * Complementary dump (its shadow variants too, still {@code shadow_cutout}); no other line changed.
+ * <p>MC 26.4 port: both digests were re-derived for MC 26.4's dynamic {@code RenderPipelines} set (classic transparency,
+ * {@code sky_disc}, {@code terrain_*}, {@code block_*}, {@code entity_banner_pattern}, {@code item_*_glint*},
+ * {@code particles_*}, {@code clouds_flat}, {@code text_world*}, {@code beacon_beam__*},
+ * {@code additive_visual_effect__*}, plus Sodium 0.9.4+mc26.4's {@code sodium:pipeline/terrain_*} and vanilla
+ * vertex-pulling {@code minecraft:pipeline/terrain_*} / {@code sky_occluder}).
  */
 @Tag("gpu")
 class GbufferRoutingGpuTest {

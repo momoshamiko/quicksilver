@@ -194,8 +194,8 @@ public final class PackScreen extends Screen {
 	}
 
 	@Override
-	public void extractRenderState(GuiGraphicsExtractor graphics, int mouseX, int mouseY, float partialTick) {
-		super.extractRenderState(graphics, mouseX, mouseY, partialTick);
+	public void extractRenderState(GuiGraphicsExtractor graphics) {
+		super.extractRenderState(graphics);
 		graphics.centeredText(font, title, width / 2, 9, WHITE);
 		Component problem = note != null ? note : listingError;
 		boolean bad = problem != null || Engine.cannotRunReason() != null || engineFailed();
@@ -328,7 +328,7 @@ public final class PackScreen extends Screen {
 		}
 
 		@Override
-		public void extractContent(GuiGraphicsExtractor graphics, int mouseX, int mouseY, boolean hovered, float partialTick) {
+		public void extractContent(GuiGraphicsExtractor graphics, boolean hovered) {
 			Component text = label();
 			int maxW = Math.max(20, getContentWidth() - 4);
 			if (font.width(text) > maxW) {

@@ -119,6 +119,11 @@ final class MetalSurface implements GpuSurfaceBackend {
 	}
 
 	@Override
+	public boolean isDXGI() {
+		return false;
+	}
+
+	@Override
 	public void configure(GpuSurface.Configuration config) {
 		boolean vsync = config.presentMode() == GpuSurface.PresentMode.FIFO;
 		this.paced = !vsync && PACE;

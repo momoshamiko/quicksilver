@@ -2,8 +2,8 @@
 package dev.mcms.shaders.runtime.terrain;
 
 import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertTrue;
-import static org.junit.jupiter.api.Assumptions.assumeTrue;
 
 import java.net.URL;
 import java.net.URLClassLoader;
@@ -26,8 +26,10 @@ class SodiumAdapterTest {
 		assertTrue(SodiumAdapter.allowedRelease("0.9.3"));
 		assertTrue(SodiumAdapter.allowedRelease("0.9.4-beta.3+mc26.3"));
 		assertTrue(SodiumAdapter.allowedRelease("0.9.4-beta.3"));
+		assertTrue(SodiumAdapter.allowedRelease("0.9.4+mc26.4"));
 		assertTrue(SodiumAdapter.allowedRelease("0.9.4+mc26.3"));
 		assertTrue(SodiumAdapter.allowedRelease("0.9.4"));
+		assertTrue(SodiumAdapter.usesCameraOffsetShape("0.9.4+mc26.4"));
 		assertTrue(SodiumAdapter.usesCameraOffsetShape("0.9.4+mc26.3"));
 		assertTrue(SodiumAdapter.usesCameraOffsetShape("0.9.4"));
 		assertTrue(SodiumAdapter.usesCameraOffsetShape("0.9.4-beta.3+mc26.3"));
@@ -40,6 +42,7 @@ class SodiumAdapterTest {
 		assertFalse(SodiumAdapter.needsArenaLeakWorkaround("0.9.3+mc26.3"));
 		assertFalse(SodiumAdapter.needsArenaLeakWorkaround("0.9.4-beta.3+mc26.3"));
 		assertFalse(SodiumAdapter.needsArenaLeakWorkaround("0.9.4-beta.3"));
+		assertFalse(SodiumAdapter.needsArenaLeakWorkaround("0.9.4+mc26.4"));
 		assertFalse(SodiumAdapter.needsArenaLeakWorkaround("0.9.4+mc26.3"));
 		assertFalse(SodiumAdapter.needsArenaLeakWorkaround("0.9.4"));
 		assertFalse(SodiumAdapter.allowedRelease("0.9.4-beta.2+mc26.3"));
@@ -69,7 +72,7 @@ class SodiumAdapterTest {
 	@Test
 	void the094MembersResolveFromItsJar() throws Exception {
 		String jar = System.getProperty("mcms.test.sodium.094");
-		assumeTrue(jar != null, "the 0.9.4 jar path was not set");
+		assertNotNull(jar, "the 0.9.4+mc26.4 jar path must be set by build.gradle");
 		try (ChildFirst loader = new ChildFirst("sodium-094", new URL[] { new java.io.File(jar).toURI().toURL() })) {
 			SodiumAdapter.Lookup rel = SodiumAdapter.members("0.9.4", loader);
 			assertTrue(rel.present(), () -> "lookup failed: " + rel.failure());
@@ -77,50 +80,7 @@ class SodiumAdapterTest {
 		}
 	}
 
-	@Test
-	void the094Beta3MembersResolveFromItsJar() throws Exception {
-		String jar = System.getProperty("mcms.test.sodium.094beta3");
-		assumeTrue(jar != null, "the 0.9.4-beta.3 jar path was not set");
-		try (ChildFirst loader = new ChildFirst("sodium-094beta3", new URL[] { new java.io.File(jar).toURI().toURL() })) {
-			SodiumAdapter.Lookup rel = SodiumAdapter.members("0.9.4-beta.3", loader);
-			assertTrue(rel.present(), () -> "lookup failed: " + rel.failure());
-			assertFalse(SodiumAdapter.members("0.9.3-beta.1", loader).present());
-		}
-	}
-
-	@Test
-	void the093MembersResolveFromItsJar() throws Exception {
-		String jar = System.getProperty("mcms.test.sodium.093");
-		assumeTrue(jar != null, "the 0.9.3 jar path was not set");
-		try (ChildFirst loader = new ChildFirst("sodium-093", new URL[] { new java.io.File(jar).toURI().toURL() })) {
-			SodiumAdapter.Lookup rel = SodiumAdapter.members("0.9.3", loader);
-			assertTrue(rel.present(), () -> "lookup failed: " + rel.failure());
-			assertFalse(SodiumAdapter.members("0.9.3-beta.1", loader).present());
-		}
-	}
-
-	@Test
-	void theBeta5MembersResolveFromItsJar() throws Exception {
-		String jar = System.getProperty("mcms.test.sodium.beta5");
-		assumeTrue(jar != null, "the beta.5 jar path was not set");
-		try (ChildFirst loader = new ChildFirst("sodium-beta5", new URL[] { new java.io.File(jar).toURI().toURL() })) {
-			SodiumAdapter.Lookup beta5 = SodiumAdapter.members("0.9.3-beta.5", loader);
-			assertTrue(beta5.present(), () -> "lookup failed: " + beta5.failure());
-			// The beta.1 shape must NOT resolve on beta.5 classes: that is the NoSuchMethodError the adapter avoids.
-			assertFalse(SodiumAdapter.members("0.9.3-beta.1", loader).present());
-		}
-	}
-
-	@Test
-	void theBeta1MembersResolveFromItsJar() throws Exception {
-		String jar = System.getProperty("mcms.test.sodium.beta1");
-		assumeTrue(jar != null, "the beta.1 jar path was not set");
-		try (ChildFirst loader = new ChildFirst("sodium-beta1", new URL[] { new java.io.File(jar).toURI().toURL() })) {
-			SodiumAdapter.Lookup beta1 = SodiumAdapter.members("0.9.3-beta.1", loader);
-			assertTrue(beta1.present(), () -> "lookup failed: " + beta1.failure());
-			assertFalse(SodiumAdapter.members("0.9.3-beta.5", loader).present());
-		}
-	}
+	// Secondary 26.3 Sodium jars (0.9.3-beta.1..0.9.4-beta.3) are not on the MC 26.4 classpath (ADR 0013).
 
 	/** A loader whose own jar answers before the parent classpath, so the jar's Sodium classes are the ones looked up. */
 	private static final class ChildFirst extends URLClassLoader {

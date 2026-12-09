@@ -11,9 +11,9 @@ import com.mojang.renderpearl.api.GpuFormat;
 import com.mojang.renderpearl.api.pipeline.BlendFunction;
 import com.mojang.renderpearl.api.pipeline.DepthStencilState;
 import com.mojang.renderpearl.api.pipeline.PrimitiveTopology;
-import com.mojang.renderpearl.api.pipeline.RenderPipeline;
+import com.mojang.blaze3d.pipeline.RenderPipeline;
 import com.mojang.renderpearl.api.pipeline.ShaderType;
-import com.mojang.renderpearl.api.vertex.VertexFormat;
+import com.mojang.blaze3d.vertex.VertexFormat;
 import dev.mcms.shaders.runtime.terrain.TerrainVertexType;
 import java.util.ArrayList;
 import java.util.List;
@@ -64,7 +64,7 @@ class GbufferSodiumTerrainTest {
 			assertEquals(PrimitiveTopology.QUADS, sodium.getPrimitiveTopology(), sodium.getLocation().toString());
 			assertTrue(sodium.isCull(), sodium.getLocation() + " culls");
 			assertEquals(DepthStencilState.DEFAULT, sodium.getDepthStencilState(), sodium.getLocation().toString());
-			assertEquals(GpuFormat.RGBA8_UNORM, sodium.getColorTargetStates().get(0).format(), sodium.getLocation().toString());
+			assertEquals(1, sodium.getColorTargetStates().size(), sodium.getLocation().toString());
 			assertEquals(20, sodium.pushConstantSize(), sodium.getLocation().toString());
 			assertEquals(Identifier.fromNamespaceAndPath("sodium", "blocks/block_layer_opaque"),
 				sodium.getShaders().get(ShaderType.VERTEX), sodium.getLocation().toString());

@@ -1022,6 +1022,15 @@ public final class EngineFrame implements AutoCloseable {
 	 * picture from before the phase.
 	 */
 	public void opaqueHook(long enc, Targets targets) {
+		opaqueHook(enc, null, targets);
+	}
+
+	/**
+	 * The opaque phase's begin. When {@code encoder} is non-null (MC 26.4 draws the sky inside the open "Solid" pass
+	 * before {@code executeSolid}), switches the delegate to {@link GbufferPhase#OPAQUE} and splits the open render
+	 * pass onto the opaque phase's attachments after the sky-to-opaque copies and mip refills.
+	 */
+	public void opaqueHook(long enc, @Nullable Object encoder, Targets targets) {
 		if (DrawLog.dumping()) {
 			DrawDumps.point(null, enc, targets, "01-sky-end");
 		}
@@ -1032,6 +1041,11 @@ public final class EngineFrame implements AutoCloseable {
 			this.ops.loadCopy(enc, targets, target);
 		}
 		fillMipTargets(enc, this.opaqueMips, targets);
+		if (encoder != null) {
+			this.gbuffers.phases().accept(GbufferPhase.OPAQUE);
+			this.ops.split(encoder, fill(this.splitOpaque, this.opaqueOpen, targets), targets.depth(0),
+				targets.mainWidth(), targets.mainHeight());
+		}
 	}
 
 	/**

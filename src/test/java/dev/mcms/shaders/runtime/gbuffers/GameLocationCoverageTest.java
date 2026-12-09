@@ -4,6 +4,7 @@ package dev.mcms.shaders.runtime.gbuffers;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
+import com.mojang.blaze3d.pipeline.RenderPipeline;
 import java.util.List;
 import java.util.Set;
 import org.junit.jupiter.api.Test;
@@ -52,13 +53,17 @@ class GameLocationCoverageTest {
 	 * projection). Each entry is a location the gbuffers table does not name.
 	 */
 	static final Set<String> GAME_VARIANT_ONLY = Set.of(
-		"animate_sprite_blit", "animate_sprite_interpolate", "blit_depth", "blit_depth_bounds",
-		"blit_depth_during_depth_bounds", "block_screen_effect", "breeze_wind", "crosshair", "debug_filled_box",
-		"debug_points", "debug_quads", "debug_triangle_fan", "end_crystal_beam", "energy_swirl", "entity_outline_blit",
-		"fire_screen_effect", "gui", "gui_invert", "gui_nausea_overlay", "gui_opaque_textured_background", "gui_text",
-		"gui_text_grayscale", "gui_text_highlight", "gui_textured", "gui_textured_premultiplied_alpha", "integrate_depth",
-		"lightmap", "mojang_logo", "oit_composite", "oit_depth_bounds_cull", "oit_water_mask", "outline_cull",
-		"outline_no_cull", "panorama", "tracy_blit", "vignette", "water_mask", "wireframe");
+		"animate_sprite_blit", "animate_sprite_interpolate", "blit_clouds", "blit_depth", "blit_depth_bounds",
+		"blit_depth_during_depth_bounds", "blit_sky", "block_screen_effect", "breeze_wind", "crosshair",
+		"debug_filled_box", "debug_points", "debug_primitive_points", "debug_primitive_quads",
+		"debug_primitive_triangle_fan", "debug_quads", "debug_triangle_fan", "end_crystal_beam", "end_portal_gui",
+		"end_gateway_gui", "energy_swirl", "entity_breeze_wind", "entity_end_crystal_beam", "entity_energy_swirl",
+		"entity_outline_blit", "fire_screen_effect", "gui", "gui_invert", "gui_nausea_overlay",
+		"gui_opaque_textured_background", "gui_text", "gui_text_grayscale", "gui_text_highlight", "gui_textured",
+		"gui_textured_premultiplied_alpha", "integrate_depth", "lightmap", "mojang_logo", "oit_composite",
+		"oit_depth_bounds_cull", "oit_water_mask", "outline_cull", "outline_no_cull", "panorama", "screen_effect",
+		"sky_occluder", "terrain_cutout_wireframe", "terrain_solid_wireframe", "terrain_translucent_wireframe", "text_gui",
+		"text_gui_grayscale", "tracy_blit", "vignette", "water_mask", "wireframe");
 
 	@Test
 	void everyDefinedPipelineIsMappedOrListedAsAGameVariant() {
@@ -83,5 +88,28 @@ class GameLocationCoverageTest {
 		assertTrue(GbufferMapping.table().containsKey(GbufferMapping.locationOf("pipeline/cutout_terrain_multidraw")));
 		assertTrue(GbufferMapping.table().containsKey(GbufferMapping.locationOf("pipeline/translucent_terrain_multidraw")));
 		assertTrue(GbufferMapping.locationOf("pipeline/solid_terrain_multidraw").equals("solid_terrain"));
+		assertTrue(GbufferMapping.table().containsKey(GbufferMapping.locationOf("pipeline/terrain_solid_multi_draw")));
+		assertTrue(GbufferMapping.table().containsKey(GbufferMapping.locationOf("pipeline/terrain_cutout_multi_draw")));
+		assertTrue(GbufferMapping.table().containsKey(GbufferMapping.locationOf("pipeline/terrain_translucent_multi_draw")));
+		assertTrue(GbufferMapping.locationOf("pipeline/terrain_solid_multi_draw").equals("terrain_solid"));
+		assertTrue(GbufferMapping.locationOf("pipeline/terrain_solid_improved_fog_with_clouds_multi_draw").equals("terrain_solid"));
+	}
+
+	@Test
+	void everyMc264DynamicAndStaticPipelineIsMappedOrListedAsAGameVariant() {
+		List<RenderPipeline> live = GbufferFixtures.gamePipelines();
+		assertTrue(live.size() >= 50, "expected MC 26.4 static + dynamic pipelines, got " + live.size());
+		List<String> unmapped = new java.util.ArrayList<>();
+		for (RenderPipeline pipeline : live) {
+			String path = pipeline.getLocation().getPath();
+			String location = GbufferMapping.locationOf(path);
+			boolean mapped = GbufferMapping.table().containsKey(location);
+			boolean guiVariant = location.startsWith("gui_");
+			if (!mapped && !guiVariant && !GAME_VARIANT_ONLY.contains(location)) {
+				unmapped.add(path + " -> " + location);
+			}
+		}
+		assertTrue(unmapped.isEmpty(),
+			"Unmapped MC 26.4 pipelines (" + unmapped.size() + "):\n" + String.join("\n", unmapped));
 	}
 }

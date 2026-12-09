@@ -6,7 +6,7 @@ import dev.mcms.shaders.pack.textures.TextureImage;
 import java.io.IOException;
 import java.io.InputStream;
 import net.minecraft.client.Minecraft;
-import net.minecraft.client.renderer.texture.TextureAtlas;
+import net.minecraft.client.resources.model.sprite.AtlasManager;
 import net.minecraft.resources.Identifier;
 import org.jspecify.annotations.Nullable;
 
@@ -24,10 +24,17 @@ public final class GameResources {
 		@Override
 		public boolean isAtlas(Identifier atlas) {
 			Minecraft mc = Minecraft.getInstance();
-			if (mc == null || mc.getTextureManager() == null) {
+			if (mc == null || mc.getAtlasManager() == null) {
 				return false;
 			}
-			return mc.getTextureManager().getTexture(atlas) instanceof TextureAtlas;
+			AtlasManager manager = mc.getAtlasManager();
+			boolean[] found = new boolean[1];
+			manager.forEach((id, textureAtlas) -> {
+				if (atlas.equals(textureAtlas.location()) || atlas.equals(id)) {
+					found[0] = true;
+				}
+			});
+			return found[0];
 		}
 
 		@Override
@@ -38,7 +45,8 @@ public final class GameResources {
 			}
 			try {
 				// The game's view getter throws IllegalStateException until the game has created the view: 0 until then.
-				return MetalBridge.viewHandle(mc.getTextureManager().getTexture(atlas).getTextureView());
+				var view = mc.getTextureManager().getTexture(atlas).textureView();
+				return view == null ? 0L : MetalBridge.viewHandle(view);
 			} catch (IllegalStateException e) {
 				return 0L;
 			}

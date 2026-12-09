@@ -14,7 +14,7 @@ import com.mojang.renderpearl.api.buffers.GpuBufferSlice;
 import com.mojang.renderpearl.api.pipeline.CompareOp;
 import com.mojang.renderpearl.api.pipeline.DepthStencilState;
 import com.mojang.renderpearl.api.pipeline.PrimitiveTopology;
-import com.mojang.renderpearl.api.vertex.VertexFormat;
+import com.mojang.blaze3d.vertex.VertexFormat;
 import dev.mcms.glsl.Translator;
 import dev.mcms.glsl.msl.ProgramRequest;
 import dev.mcms.glsl.msl.ProgramRequest.ColorTarget;

@@ -31,9 +31,10 @@ typedef struct {
 	id<MTLComputeCommandEncoder> compute;
 	id<MTLTexture> colors[MAX_COLORS];  // attachments of `render`, compared by identity only
 	id<MTLTexture> depth;
+	id<MTLTexture> stencil;
 	int colorCount;
 	int width, height;  // of `render`'s viewport
-	// Attachments whose contents died while `render` was open (the game cleared them): bit i = color i, bit 8 = depth.
+	// Attachments whose contents died while `render` was open (the game cleared them): bit i = color i, bit 8 = depth, bit 9 = stencil.
 	// Their store actions are decided at endEncoding, so dead ones are never written back to memory.
 	unsigned dead;
 	id<MTLBuffer> indexBuffer;

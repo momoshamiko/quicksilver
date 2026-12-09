@@ -23,7 +23,9 @@ import dev.mcms.shaders.runtime.gbuffers.PassKind;
 import dev.mcms.shaders.runtime.gbuffers.VertexLayoutRegistry;
 import dev.mcms.shaders.runtime.terrain.TerrainLayout;
 import dev.mcms.shaders.runtime.uniforms.CustomUniforms;
+import it.unimi.dsi.fastutil.ints.IntList;
 import it.unimi.dsi.fastutil.objects.Object2IntOpenHashMap;
+import net.minecraft.client.renderer.RenderPassLayouts;
 import java.io.IOException;
 import java.nio.file.Files;
 import java.nio.file.Path;
@@ -126,7 +128,8 @@ class GameVariantCopyBackendGpuTest {
 
 	/** The game cache's record over a backend object. */
 	private static FrontendRenderPipeline frontend(String name, BackendRenderPipeline backend) {
-		return new FrontendRenderPipeline(name, backend, List.of(), new Object2IntOpenHashMap<>(), List.of(), List.of(), true, 0);
+		return new FrontendRenderPipeline(name, backend, IntList.of(), new Object2IntOpenHashMap<>(), List.of(), List.of(), true, 0,
+			RenderPassLayouts.COLOR_DEPTH.subpass(0));
 	}
 
 	/** The copy variants of entity_cutout and clouds, in every gbuffers phase, domain and group. */

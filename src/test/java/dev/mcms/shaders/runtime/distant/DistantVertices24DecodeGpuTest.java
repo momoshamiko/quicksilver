@@ -4,7 +4,7 @@ package dev.mcms.shaders.runtime.distant;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 
 import com.mojang.renderpearl.api.GpuFormat;
-import com.mojang.renderpearl.api.vertex.VertexFormatElement;
+import com.mojang.blaze3d.vertex.VertexFormatElement;
 import dev.mcms.glsl.Translator;
 import dev.mcms.glsl.msl.ProgramRequest;
 import dev.mcms.glsl.msl.ProgramRequest.ColorTarget;

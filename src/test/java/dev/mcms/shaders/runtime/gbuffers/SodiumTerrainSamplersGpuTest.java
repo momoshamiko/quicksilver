@@ -6,9 +6,9 @@ import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import com.mojang.renderpearl.api.pipeline.BindGroupLayout.UniformDescription;
-import com.mojang.renderpearl.api.pipeline.RenderPipeline;
+import com.mojang.blaze3d.pipeline.RenderPipeline;
 import com.mojang.renderpearl.api.pipeline.UniformType;
-import com.mojang.renderpearl.api.vertex.VertexFormat;
+import com.mojang.blaze3d.vertex.VertexFormat;
 import dev.mcms.metal.MetalBridge;
 import dev.mcms.shaders.metal.HeadlessGpu;
 import dev.mcms.shaders.metal.ShaderNative;
@@ -102,7 +102,7 @@ class SodiumTerrainSamplersGpuTest {
 				assertTrue(targets.create());
 				GbufferPlans plans = set.plans();
 				assertNotNull(plans, "the plans must build");
-				GbufferPlans.Plan plan = plans.planOf("sodium:pipeline/solid_terrain");
+				GbufferPlans.Plan plan = plans.planOf("sodium:pipeline/terrain_solid");
 				assertNotNull(plan, "Sodium's solid terrain pipeline must have a plan");
 				assertTrue(plan.variant(PassKind.GBUFFERS, GbufferPhase.OPAQUE) instanceof GbufferPlans.PackVariant pv
 					&& !pv.program().isEmpty(), "solid terrain must draw through a pack program");
@@ -127,7 +127,7 @@ class SodiumTerrainSamplersGpuTest {
 				GbufferDelegate delegate = new GbufferDelegate(plans, new TestBindings(targets, frameBuffer));
 				delegate.begin(enc, true);
 				delegate.phase(GbufferPhase.OPAQUE);
-				int[] slots = delegate.select(enc, "sodium:pipeline/solid_terrain", null, null, sodiumUniforms);
+				int[] slots = delegate.select(enc, "sodium:pipeline/terrain_solid", null, null, sodiumUniforms);
 				assertNotNull(slots, "the terrain pipeline must not be dropped");
 				assertTrue(slots[0] >= 0, "u_BlockTex must map to the pack atlas slot (was " + slots[0] + ")");
 				// This pack's terrain program declares no lightmap sampler, so nothing serves it; a program that
@@ -195,9 +195,7 @@ class SodiumTerrainSamplersGpuTest {
 
 	/** The game's own pipeline list the engine maps at install (Engine.gamePipelines's sources). */
 	private static List<RenderPipeline> gamePipelines() {
-		List<RenderPipeline> all = new ArrayList<>(net.minecraft.client.renderer.RenderPipelines.requiredPipelines());
-		all.addAll(net.minecraft.client.renderer.RenderPipelines.optionalPipelines());
-		return all;
+		return GbufferFixtures.gamePipelines();
 	}
 
 	/** A capture with everything the pack's programs read (the same values ClassesFinalGpuTest serves). */

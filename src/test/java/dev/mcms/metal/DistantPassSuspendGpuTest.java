@@ -15,6 +15,7 @@ import com.mojang.renderpearl.api.textures.GpuTexture;
 import dev.mcms.shaders.metal.HeadlessGpu;
 import java.util.ArrayList;
 import java.util.List;
+import net.minecraft.client.renderer.RenderPassLayouts;
 import org.jspecify.annotations.Nullable;
 import org.junit.jupiter.api.Tag;
 import org.junit.jupiter.api.Test;
@@ -71,8 +72,9 @@ class DistantPassSuspendGpuTest {
 	}
 
 	private static RenderPassDescriptor pass(String label, MetalTexture.View colour) {
-		return RenderPassDescriptor.builder(() -> label).withColorAttachment(colour)
-			.withRenderArea(new RenderPass.RenderArea(0, 0, W, H)).build();
+		RenderPassDescriptor.Builder builder = RenderPassDescriptor.builder(() -> label, RenderPassLayouts.COLOR_ONLY);
+		builder.withAttachment(colour);
+		return builder.build(new RenderPass.RenderArea(0, 0, W, H));
 	}
 
 	/** Suspends the encoder's open pass into a fresh holder. */

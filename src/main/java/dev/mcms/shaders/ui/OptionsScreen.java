@@ -201,8 +201,8 @@ public final class OptionsScreen extends Screen {
 	}
 
 	@Override
-	public void extractRenderState(GuiGraphicsExtractor graphics, int mouseX, int mouseY, float partialTick) {
-		super.extractRenderState(graphics, mouseX, mouseY, partialTick);
+	public void extractRenderState(GuiGraphicsExtractor graphics) {
+		super.extractRenderState(graphics);
 		Component headerTitle = loaded != null && !screen.equals(ScreenTree.MAIN)
 			? Component.literal(loaded.labels().screenTitle(screen))
 			: title;
@@ -213,7 +213,7 @@ public final class OptionsScreen extends Screen {
 		} else if (loaded == null) {
 			graphics.centeredText(font, Component.translatable("quicksilver.shaders.options.reading"), width / 2, 22, WHITE);
 		}
-		back.visible = !history.isEmpty();
+		back.setVisible(!history.isEmpty());
 		reset.active = loaded != null;
 		apply.active = loaded != null;
 	}
@@ -472,7 +472,7 @@ public final class OptionsScreen extends Screen {
 		}
 
 		@Override
-		public void extractContent(GuiGraphicsExtractor graphics, int mouseX, int mouseY, boolean hovered, float partialTick) {
+		public void extractContent(GuiGraphicsExtractor graphics, boolean hovered) {
 			int cellWidth = (getContentWidth() - GAP * (columns - 1)) / columns;
 			for (int i = 0; i < cells.size(); i++) {
 				AbstractWidget cell = cells.get(i);
@@ -481,7 +481,7 @@ public final class OptionsScreen extends Screen {
 				cell.setY(getContentY());
 				cell.setWidth(cellWidth);
 				cell.setHeight(BUTTON_H);
-				cell.extractRenderState(graphics, mouseX, mouseY, partialTick);
+				cell.extractRenderState(graphics);
 			}
 		}
 

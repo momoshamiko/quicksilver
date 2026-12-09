@@ -140,7 +140,7 @@ public final class MetalBridge {
 	 */
 	public static long pipelineVariant(Object backendPipeline, boolean hasDepth) {
 		if (!(backendPipeline instanceof MetalPipeline p)) return 0;
-		return hasDepth ? p.withDepth : p.withoutDepth;
+		return p.pso(hasDepth);
 	}
 
 	/**
@@ -335,7 +335,34 @@ public final class MetalBridge {
 	/** Binds a backend pipeline's own state (as an undelegated pass would) from a delegate that keeps the pass's attachments. */
 	public static void bindOwnPipeline(long enc, Object backendPipeline, boolean hasDepth) {
 		MetalPipeline p = (MetalPipeline) backendPipeline;
-		Native.pipeline(enc, hasDepth ? p.withDepth : p.withoutDepth, p.depthState, p.cull ? 1 : 0, p.wireframe ? 1 : 0, p.depthBiasConstant, p.depthBiasSlope, p.primitive);
+		Native.pipeline(enc, p.pso(hasDepth), p.depthState, p.cull ? 1 : 0, p.wireframe ? 1 : 0, p.depthBiasConstant, p.depthBiasSlope, p.primitive);
+		if (p.hasStencil) Native.stencilRef(enc, p.stencilFrontRef, p.stencilBackRef);
+	}
+
+	/**
+	 * Runs {@code action} with {@code colorFormats} overriding the color attachment formats of {@code pipelineName} during
+	 * {@link MetalPipeline#compile}: MC 26.4's {@code RenderPassLayout} caps a subpass at 4 color attachments, while
+	 * shaderpack attachment groups can bind up to 8 and Metal requires a pipeline state to name every attached slot's pixel
+	 * format (unwritten tail slots get {@code writeMask = None}). Safe across worker threads; cleared on exit.
+	 */
+	private static final java.util.concurrent.ConcurrentHashMap<String, GpuFormat[]> EXTRA_COLOR_FORMATS = new java.util.concurrent.ConcurrentHashMap<>();
+
+	public static <T> T withExtraColorFormats(String pipelineName, GpuFormat[] colorFormats, java.util.function.Supplier<T> action) {
+		if (colorFormats.length <= com.mojang.renderpearl.api.pipeline.RenderPassLayout.MAX_COLOR_ATTACHMENTS) {
+			return action.get();
+		}
+		GpuFormat[] copy = colorFormats.clone();
+		GpuFormat[] prev = EXTRA_COLOR_FORMATS.put(pipelineName, copy);
+		try {
+			return action.get();
+		} finally {
+			if (prev == null) EXTRA_COLOR_FORMATS.remove(pipelineName, copy);
+			else EXTRA_COLOR_FORMATS.put(pipelineName, prev);
+		}
+	}
+
+	static GpuFormat @Nullable [] extraColorFormats(String pipelineName) {
+		return EXTRA_COLOR_FORMATS.get(pipelineName);
 	}
 
 	public static @Nullable String pipelineName(Object backendPipeline) {

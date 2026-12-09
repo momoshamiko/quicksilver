@@ -1,15 +1,15 @@
 // Quicksilver: original code (ADR 0006), Apache-2.0.
 package dev.mcms.shaders.runtime;
 
+import com.mojang.blaze3d.pipeline.RenderPipeline;
 import com.mojang.blaze3d.pipeline.RenderTarget;
 import com.mojang.blaze3d.systems.RenderSystem;
+import com.mojang.blaze3d.vertex.VertexFormat;
 import com.mojang.renderpearl.api.device.GpuDevice;
 import com.mojang.renderpearl.api.textures.GpuTexture;
 import com.mojang.renderpearl.api.textures.GpuTextureView;
 import com.mojang.renderpearl.frontend.FrontendCommandEncoder;
 import com.mojang.renderpearl.frontend.FrontendGpuDevice;
-import com.mojang.renderpearl.api.pipeline.RenderPipeline;
-import com.mojang.renderpearl.api.vertex.VertexFormat;
 import dev.mcms.metal.MetalBridge;
 import dev.mcms.glsl.msl.ProgramRequest.UniformBlock;
 import dev.mcms.metal.distant.DistantHorizonsDriver;
@@ -84,8 +84,12 @@ import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicLong;
 import java.util.concurrent.atomic.AtomicReference;
 import net.fabricmc.loader.api.FabricLoader;
+import net.minecraft.client.CloudStatus;
 import net.minecraft.client.Minecraft;
-import net.minecraft.client.renderer.RenderPipelines;
+import net.minecraft.client.renderer.ShaderManager;
+import net.minecraft.client.renderer.pipeline.RenderPipelines;
+import net.minecraft.client.renderer.pipeline.variant.DebugPrimitiveRenderPipelineVariant;
+import net.minecraft.client.renderer.state.OptionsRenderState;
 import net.minecraft.client.resources.model.sprite.AtlasManager;
 import org.jspecify.annotations.Nullable;
 import org.joml.Matrix4f;
@@ -259,6 +263,8 @@ public final class Engine {
 	private @Nullable EngineRedirector redirector;
 	/** Whether the takeover serves the world (E3's world copy ends then; the phase hook runs then). */
 	private boolean worldDrawn;
+	/** Whether the open main pass began in SKY phase and still needs the in-pass opaque transition before executeSolid. */
+	private boolean skyPendingOpaque;
 	/** Per gbuffers phase (by ordinal) and attachment group: the group's layout in attachment order, and the write handles it hands out. */
 	private int[][][] phaseLayouts = new int[GbufferPhase.values().length][][];
 	private long[][][] phaseHandles = new long[GbufferPhase.values().length][][];
@@ -840,6 +846,10 @@ public final class Engine {
 	 * set is active.
 	 */
 	public void clearHook() {
+		this.skyPendingOpaque = false;
+		if (this.redirector != null) {
+			this.redirector.skyInMain(false);
+		}
 		EngineFrame frame = this.frame;
 		try {
 			drawClearHook();
@@ -989,6 +999,61 @@ public final class Engine {
 	 */
 	public boolean fogCullsTerrain() {
 		return !(this.state == State.ACTIVE && this.worldDrawn);
+	}
+
+	/**
+	 * Called before {@code LevelRenderer.lambda$addMainPass$0} opens its main render pass (MC 26.4). When
+	 * {@code skyInMain} is true ({@code !improvedFog && shouldRenderSky}), the redirector opens the pass on the
+	 * sky phase and {@link #opaqueHookInPass()} transitions to the opaque phase right before {@code executeSolid}.
+	 * Otherwise {@link #opaqueHook()} runs now while no render pass is open.
+	 */
+	public void beginMainPass(boolean skyInMain) {
+		if (!this.worldDrawn || this.state != State.ACTIVE || this.targets == null || this.frame == null) {
+			this.skyPendingOpaque = false;
+			if (this.redirector != null) {
+				this.redirector.skyInMain(false);
+			}
+			return;
+		}
+		if (skyInMain) {
+			this.skyPendingOpaque = true;
+			if (this.redirector != null) {
+				this.redirector.skyInMain(true);
+			}
+		} else {
+			this.skyPendingOpaque = false;
+			if (this.redirector != null) {
+				this.redirector.skyInMain(false);
+			}
+			opaqueHook();
+		}
+	}
+
+	/**
+	 * Called right before {@code LevelRenderer.executeSolid} inside {@code lambda$addMainPass$0} (MC 26.4): when
+	 * the main pass opened on the sky phase for {@code SkyRenderer.render}, runs the sky-to-opaque copies and splits
+	 * the open pass onto the opaque phase's attachments.
+	 */
+	public void opaqueHookInPass() {
+		if (!this.skyPendingOpaque) {
+			return;
+		}
+		this.skyPendingOpaque = false;
+		if (this.redirector != null) {
+			this.redirector.skyInMain(false);
+		}
+		this.distantDrawn = false;
+		Targets targets = this.targets;
+		EngineFrame frame = this.frame;
+		if (!this.worldDrawn || this.state != State.ACTIVE || targets == null || frame == null) {
+			return;
+		}
+		Object encoder = backend();
+		if (encoder == null) {
+			return;
+		}
+		long enc = MetalBridge.enc(encoder);
+		frame.opaqueHook(enc, encoder, targets);
 	}
 
 	/**
@@ -1960,9 +2025,19 @@ public final class Engine {
 		int[] compiledCopies = {0};
 		try {
 			GbufferPlans.GameCopier copier = GbufferPlans.renderThreadCopier();
-			built.completeCopies(copy -> {  // the game-variant copies compile here, on the render thread
-				compiledCopies[0]++;
-				return copier.compile(copy);
+			built.completeCopies(new GbufferPlans.GameCopier() {
+				@Override
+				public @Nullable Object compile(RenderPipeline copy) {
+					compiledCopies[0]++;
+					return copier.compile(copy);
+				}
+
+				@Override
+				public @Nullable Object compile(RenderPipeline copy,
+						com.mojang.renderpearl.api.pipeline.RenderPassLayout.Subpass subpass) {
+					compiledCopies[0]++;
+					return copier.compile(copy, subpass);
+				}
 			});
 		} catch (RuntimeException e) {
 			fail("the pack cannot draw its world: " + messageOf(e));
@@ -2381,23 +2456,42 @@ public final class Engine {
 	 * own plan. A field reflection cannot read keeps the registry list (the engine still serves the rest).
 	 */
 	static List<RenderPipeline> gamePipelines() {
-		List<RenderPipeline> all = new ArrayList<>(RenderPipelines.requiredPipelines());
-		all.addAll(RenderPipelines.optionalPipelines());
+		List<RenderPipeline> all = new ArrayList<>();
+		RenderPipelines.staticPipelinesToPrecompile().forEach(key -> addIfNewLayout(all, key.pipeline()));
+		OptionsRenderState fancy = new OptionsRenderState();
+		fancy.improvedTransparency = false;
+		fancy.improvedFog = false;
+		fancy.cloudStatus = CloudStatus.FANCY;
+		RenderPipelines.dynamicPipelinesToPrecompile(new ShaderManager.PipelineCompilationContext(fancy, false))
+			.forEach(key -> addIfNewLayout(all, key.pipeline()));
+		OptionsRenderState fast = new OptionsRenderState();
+		fast.improvedTransparency = false;
+		fast.improvedFog = false;
+		fast.cloudStatus = CloudStatus.FAST;
+		RenderPipelines.dynamicPipelinesToPrecompile(new ShaderManager.PipelineCompilationContext(fast, true))
+			.forEach(key -> addIfNewLayout(all, key.pipeline()));
+		for (DebugPrimitiveRenderPipelineVariant variant : List.of(DebugPrimitiveRenderPipelineVariant.POINTS,
+				DebugPrimitiveRenderPipelineVariant.QUADS, DebugPrimitiveRenderPipelineVariant.TRIANGLE_FAN)) {
+			addIfNewLayout(all, RenderPipelines.debugPrimitive(new RenderPipelines.DebugPrimitiveParameters(variant, null)));
+		}
 		try {
 			for (java.lang.reflect.Field field : RenderPipelines.class.getFields()) {
 				if (!RenderPipeline.class.isAssignableFrom(field.getType())) {
 					continue;
 				}
 				RenderPipeline pipeline = (RenderPipeline) field.get(null);
-				if (pipeline == null || coversLayout(all, pipeline)) {
-					continue;
-				}
-				all.add(pipeline);
+				addIfNewLayout(all, pipeline);
 			}
 		} catch (IllegalAccessException unreadable) {
-			// the registry list alone: the same-named layouts it lost draw through the closest plan or drop
+			// the precompile lists alone: the same-named layouts it lost draw through the closest plan or drop
 		}
 		return all;
+	}
+
+	private static void addIfNewLayout(List<RenderPipeline> all, @Nullable RenderPipeline pipeline) {
+		if (pipeline != null && !coversLayout(all, pipeline)) {
+			all.add(pipeline);
+		}
 	}
 
 	/** Whether the list already holds a pipeline of the same name whose vertex strides are the same. */

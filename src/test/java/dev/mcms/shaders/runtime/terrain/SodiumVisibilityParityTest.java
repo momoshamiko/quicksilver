@@ -3,8 +3,8 @@ package dev.mcms.shaders.runtime.terrain;
 
 import static org.junit.jupiter.api.Assertions.assertArrayEquals;
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertTrue;
-import static org.junit.jupiter.api.Assumptions.assumeTrue;
 
 import java.io.File;
 import java.lang.reflect.Field;
@@ -26,44 +26,19 @@ class SodiumVisibilityParityTest {
 
 	@Test
 	void thePinnedReleaseCarriesTheSameSurface() throws Exception {
-		assertSurface(ClassLoader.getSystemClassLoader(), "0.9.3");
+		assertSurface(ClassLoader.getSystemClassLoader(), "0.9.4+mc26.4");
 	}
 
 	@Test
 	void release094CarriesTheSameSurface() throws Exception {
 		String jar = System.getProperty("mcms.test.sodium.094");
-		assumeTrue(jar != null, "the 0.9.4 jar path was not set");
+		assertNotNull(jar, "the 0.9.4+mc26.4 jar path must be set by build.gradle");
 		try (ChildFirst loader = new ChildFirst("sodium-094", new URL[] {new File(jar).toURI().toURL()})) {
-			assertSurface(loader, "0.9.4");
+			assertSurface(loader, "0.9.4+mc26.4");
 		}
 	}
 
-	@Test
-	void release094Beta3CarriesTheSameSurface() throws Exception {
-		String jar = System.getProperty("mcms.test.sodium.094beta3");
-		assumeTrue(jar != null, "the 0.9.4-beta.3 jar path was not set");
-		try (ChildFirst loader = new ChildFirst("sodium-094beta3", new URL[] {new File(jar).toURI().toURL()})) {
-			assertSurface(loader, "0.9.4-beta.3");
-		}
-	}
-
-	@Test
-	void beta5CarriesTheSameSurface() throws Exception {
-		String jar = System.getProperty("mcms.test.sodium.beta5");
-		assumeTrue(jar != null, "the beta.5 jar path was not set");
-		try (ChildFirst loader = new ChildFirst("sodium-beta5", new URL[] {new File(jar).toURI().toURL()})) {
-			assertSurface(loader, "0.9.3-beta.5");
-		}
-	}
-
-	@Test
-	void beta1CarriesTheSameSurface() throws Exception {
-		String jar = System.getProperty("mcms.test.sodium.beta1");
-		assumeTrue(jar != null, "the beta.1 jar path was not set");
-		try (ChildFirst loader = new ChildFirst("sodium-beta1", new URL[] {new File(jar).toURI().toURL()})) {
-			assertSurface(loader, "0.9.3-beta.1");
-		}
-	}
+	// Secondary 26.3 Sodium jars (0.9.3-beta.1..0.9.4-beta.3) are not on the MC 26.4 classpath (ADR 0013).
 
 	private static void assertSurface(ClassLoader loader, String label) throws Exception {
 		Class<?> graph = Class.forName("net.caffeinemc.mods.sodium.client.render.chunk.occlusion.DirectionalVisGraph", false, loader);

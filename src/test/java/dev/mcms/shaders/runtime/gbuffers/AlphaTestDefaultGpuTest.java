@@ -11,6 +11,8 @@ import dev.mcms.shaders.pack.DimensionPrograms;
 import dev.mcms.shaders.pack.PackModel;
 import dev.mcms.shaders.pack.PackSource;
 import dev.mcms.shaders.pack.StandardMacros;
+import dev.mcms.shaders.runtime.terrain.TerrainLayout;
+import dev.mcms.shaders.runtime.terrain.TerrainVertexType;
 import dev.mcms.shaders.runtime.uniforms.CustomUniforms;
 import java.nio.file.Files;
 import java.nio.file.Path;
@@ -32,11 +34,11 @@ import org.junit.jupiter.api.io.TempDir;
 @Tag("gpu")
 class AlphaTestDefaultGpuTest {
 
-	private static final String SOLID = "minecraft:pipeline/solid_terrain";
-	private static final String CUTOUT = "minecraft:pipeline/cutout_terrain";
-	private static final String TRANSLUCENT = "minecraft:pipeline/translucent_terrain";
-	private static final String PARTICLE = "minecraft:pipeline/opaque_particle";
-	private static final String TEXT = "minecraft:pipeline/text";
+	private static final String SOLID = "sodium:pipeline/terrain_solid";
+	private static final String CUTOUT = "sodium:pipeline/terrain_cutout";
+	private static final String TRANSLUCENT = "sodium:pipeline/terrain_translucent";
+	private static final String PARTICLE = "minecraft:pipeline/particles_opaque";
+	private static final String TEXT = "minecraft:pipeline/text_world";
 
 	@Test
 	void theReferenceIsTheGameCutoutTheServingProgramsDirectiveOrZeroWhenOff(@TempDir Path dir) throws Exception {
@@ -46,6 +48,8 @@ class AlphaTestDefaultGpuTest {
 			RenderSystem.initRenderThread();  // the game's pipeline objects need the renderer
 			RenderSystem.initRenderer(BackendPassHarness.newDevice());
 		}
+		VertexLayoutRegistry.register(TerrainVertexType.INSTANCE.getVertexFormat(), TerrainLayout.layout(0),
+			new PrologueFacts(26, 0, 21, 0, -1));
 		try (HeadlessGpu gpu = new HeadlessGpu()) {
 			try (GbufferPlans plans = plans(gpu, dir.resolve("unset"), "")) {
 				assertEquals(0.5f, reference(plans, CUTOUT, GbufferPhase.OPAQUE), "the game cuts its cutout terrain at 0.5");
@@ -61,6 +65,8 @@ class AlphaTestDefaultGpuTest {
 			try (GbufferPlans plans = plans(gpu, dir.resolve("off"), "alphaTest.gbuffers_terrain=off\n")) {
 				assertEquals(0f, reference(plans, CUTOUT, GbufferPhase.OPAQUE), "a switched-off test passes every alpha");
 			}
+		} finally {
+			VertexLayoutRegistry.unregister(TerrainVertexType.INSTANCE.getVertexFormat());
 		}
 	}
 

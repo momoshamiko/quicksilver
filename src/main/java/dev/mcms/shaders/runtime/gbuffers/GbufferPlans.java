@@ -1,7 +1,10 @@
 // Quicksilver: original code (ADR 0006), Apache-2.0.
 package dev.mcms.shaders.runtime.gbuffers;
 
+import com.mojang.blaze3d.pipeline.RenderPipeline;
 import com.mojang.blaze3d.systems.RenderSystem;
+import com.mojang.blaze3d.vertex.VertexFormat;
+import com.mojang.blaze3d.vertex.VertexFormatElement;
 import com.mojang.renderpearl.api.GpuFormat;
 import com.mojang.renderpearl.api.pipeline.BlendFunction;
 import com.mojang.renderpearl.api.pipeline.ColorTargetState;
@@ -9,11 +12,9 @@ import com.mojang.renderpearl.api.pipeline.CompareOp;
 import com.mojang.renderpearl.api.pipeline.DepthStencilState;
 import com.mojang.renderpearl.api.pipeline.PolygonMode;
 import com.mojang.renderpearl.api.pipeline.PrimitiveTopology;
-import com.mojang.renderpearl.api.pipeline.RenderPipeline;
+import com.mojang.renderpearl.api.pipeline.RenderPassLayout;
 import com.mojang.renderpearl.api.pipeline.ShaderType;
 import com.mojang.renderpearl.api.pipeline.BindGroupLayout;
-import com.mojang.renderpearl.api.vertex.VertexFormat;
-import com.mojang.renderpearl.api.vertex.VertexFormatElement;
 import com.mojang.renderpearl.frontend.FrontendRenderPipeline;
 import dev.mcms.glsl.Translator;
 import dev.mcms.shaders.runtime.shadow.ShadowTargets;
@@ -335,8 +336,9 @@ public final class GbufferPlans implements AutoCloseable {
 	 * {@code ChunkSectionLayer.pipeline(false)}, the non-multidraw ids; both allowed jars, javap 2026-11-14):
 	 * {@code sodiumTerrainPipelines} mirrors one Sodium pipeline per path.
 	 */
-	private static final Set<String> SODIUM_TERRAIN_PATHS = Set.of("pipeline/solid_terrain", "pipeline/cutout_terrain",
-		"pipeline/translucent_terrain");
+	private static final Set<String> SODIUM_TERRAIN_PATHS = Set.of(
+		"pipeline/terrain_solid", "pipeline/terrain_cutout", "pipeline/terrain_translucent",
+		"pipeline/solid_terrain", "pipeline/cutout_terrain", "pipeline/translucent_terrain");
 
 	/** The prefix of Sodium's pipeline names (its terrain pipelines are named under this namespace). */
 	private static final String SODIUM_PREFIX = "sodium:";
@@ -492,6 +494,11 @@ public final class GbufferPlans implements AutoCloseable {
 		/** The compiled copy to draw, or null while it is pending ({@link #completeCopies}); unused when {@link #ownPipeline}. */
 		@Nullable Object copy();
 
+		/** The compiled copy for a pass with or without depth (MC 26.4 subpasses bake depth format into the PSO). */
+		default @Nullable Object copy(boolean hasDepth) {
+			return copy();
+		}
+
 		/** The depth binding of a pass: see {@link PackVariant#depth}. */
 		DepthBinding depth(boolean reversed);
 
@@ -509,15 +516,28 @@ public final class GbufferPlans implements AutoCloseable {
 	 */
 	public interface GameCopier {
 		@Nullable Object compile(RenderPipeline copy);
+
+		/** Compiles {@code copy} against {@code subpass} (MC 26.4 attachment formats live on the subpass). */
+		default @Nullable Object compile(RenderPipeline copy, RenderPassLayout.Subpass subpass) {
+			return compile(copy);
+		}
 	}
 
-	/** The copy of a game pipeline that writes colortex0 in another format: its request and, once compiled, its object. */
+	/** The copy of a game pipeline that writes colortex0 in another format: its request, subpasses, full format list, and compiled objects. */
 	static final class CopyRef {
 		final RenderPipeline request;
+		final GpuFormat[] formats;
+		final RenderPassLayout.Subpass withDepthSubpass;
+		final RenderPassLayout.@Nullable Subpass withoutDepthSubpass;
 		@Nullable Object compiled;
+		@Nullable Object compiledNoDepth;
 
-		CopyRef(RenderPipeline request) {
+		CopyRef(RenderPipeline request, GpuFormat[] formats, RenderPassLayout.Subpass withDepthSubpass,
+				RenderPassLayout.@Nullable Subpass withoutDepthSubpass) {
 			this.request = request;
+			this.formats = formats != null ? formats.clone() : new GpuFormat[0];
+			this.withDepthSubpass = withDepthSubpass;
+			this.withoutDepthSubpass = withoutDepthSubpass;
 		}
 	}
 
@@ -574,6 +594,11 @@ public final class GbufferPlans implements AutoCloseable {
 		@Override
 		public @Nullable Object copy() {
 			return this.copyRef == null ? null : backendOf(this.copyRef.compiled);
+		}
+
+		@Override
+		public @Nullable Object copy(boolean hasDepth) {
+			return this.copyRef == null ? null : backendOf(hasDepth ? this.copyRef.compiled : this.copyRef.compiledNoDepth);
 		}
 
 		@Override
@@ -757,15 +782,66 @@ public final class GbufferPlans implements AutoCloseable {
 	 * with the delegate's WARN.
 	 */
 	public static GameCopier renderThreadCopier() {
-		return copy -> {
-			try {
-				return RenderSystem.getCompiledPipeline(copy);
-			} catch (RuntimeException refused) {
-				LOG.warn("Quicksilver: the copy {} of a game pipeline did not compile ({}); its draws are dropped",
-					copy.getLocation(), refused.toString());
-				return null;
+		return new GameCopier() {
+			@Override
+			public @Nullable Object compile(RenderPipeline copy) {
+				return compile(copy, subpassFor("qs_copy_default", new GpuFormat[] {GpuFormat.RGBA8_UNORM}, true));
+			}
+
+			@Override
+			public @Nullable Object compile(RenderPipeline copy, RenderPassLayout.Subpass subpass) {
+				try {
+					return RenderSystem.getCompiledPipeline(copy, subpass);
+				} catch (RuntimeException refused) {
+					LOG.warn("Quicksilver: the copy {} of a game pipeline did not compile ({}); its draws are dropped",
+						copy.getLocation(), refused.toString());
+					return null;
+				}
 			}
 		};
+	}
+
+	/**
+	 * Builds a single-subpass {@link RenderPassLayout.Subpass} carrying up to {@link RenderPassLayout#MAX_COLOR_ATTACHMENTS}
+	 * formats and optional {@code D32_FLOAT} depth. When {@code formats.length > RenderPassLayout.MAX_COLOR_ATTACHMENTS},
+	 * {@link MetalBridge#withExtraColorFormats} supplies the full format list to the Metal backend during compilation.
+	 */
+	static RenderPassLayout.Subpass subpassFor(String name, GpuFormat[] formats, boolean withDepth) {
+		return subpassFor(name, formats, withDepth, 0);
+	}
+
+	static RenderPassLayout.Subpass subpassFor(String name, GpuFormat[] formats, boolean withDepth, int inputAttachments) {
+		RenderPassLayout.Builder layout = RenderPassLayout.builder(name + (withDepth ? "_d" : "_nd"));
+		RenderPassLayout.Builder.Subpass subpass = layout.withSubpass("main");
+		int limit = Math.min(formats.length, RenderPassLayout.MAX_COLOR_ATTACHMENTS);
+		for (int i = 0; i < limit; i++) {
+			subpass.withColorAttachment(layout.withAttachment(formats[i]));
+		}
+		for (int i = 0; i < inputAttachments; i++) {
+			subpass.withInputAttachment(layout.withAttachment(GpuFormat.RGBA32_FLOAT));
+		}
+		if (withDepth) {
+			subpass.withDepthAttachment(layout.withAttachment(GpuFormat.D32_FLOAT));
+		}
+		return layout.build().subpass(0);
+	}
+
+	private static int inputAttachmentCount(RenderPipeline pipeline) {
+		int count = 0;
+		for (var group : pipeline.getBindGroupLayouts()) {
+			for (var uniform : group.uniforms()) {
+				if (uniform.type() == com.mojang.renderpearl.api.pipeline.UniformType.INPUT_ATTACHMENT) {
+					count++;
+				}
+			}
+		}
+		return count;
+	}
+
+	private static @Nullable Object compileCopy(GameCopier copier, RenderPipeline request,
+			RenderPassLayout.Subpass subpass, GpuFormat[] formats) {
+		return MetalBridge.withExtraColorFormats(request.getLocation().toString(), formats,
+			() -> copier.compile(request, subpass));
 	}
 
 	/**
@@ -984,7 +1060,10 @@ public final class GbufferPlans implements AutoCloseable {
 	public void completeCopies(GameCopier renderCopier) {
 		for (CopyRef copy : this.copyRefs) {
 			if (copy.compiled == null) {
-				copy.compiled = renderCopier.compile(copy.request);
+				copy.compiled = compileCopy(renderCopier, copy.request, copy.withDepthSubpass, copy.formats);
+			}
+			if (copy.compiledNoDepth == null && copy.withoutDepthSubpass != null) {
+				copy.compiledNoDepth = compileCopy(renderCopier, copy.request, copy.withoutDepthSubpass, copy.formats);
 			}
 		}
 	}
@@ -1934,7 +2013,7 @@ public final class GbufferPlans implements AutoCloseable {
 				formats[attachment] = format;
 			}
 			CopyRef copy = null;
-			if (targets.length > 1 || game.getColorTargetStates().get(0).format() != formats[0]) {
+			if (targets.length > 1 || formats[0] != GpuFormat.RGBA8_UNORM) {
 				if (isSodiumTerrain(game.getLocation().toString()) || DistantPipelines.isPipeline(game.getLocation().toString())) {
 					return null;  // never a copy of Sodium's or Distant Horizons' own terrain pipelines (above)
 				}
@@ -1948,8 +2027,19 @@ public final class GbufferPlans implements AutoCloseable {
 				}
 				String key = game.getLocation() + "|" + layoutKey(strideWords(game)) + suffix;
 				copy = this.copies.computeIfAbsent(key, unused -> {
-					CopyRef ref = new CopyRef(sharedCopy(key, game, formats, suffix.toString()));
-					ref.compiled = this.copier.compile(ref.request);
+					String sfx = suffix.toString();
+					int inputs = inputAttachmentCount(game);
+					// OIT subpass pipelines declare input attachments and/or write gl_FragDepth (oit_add_transmittance.glsl,
+					// oit_depth_bounds_cull.fsh, oit_composite.fsh), which Metal rejects when depthAttachmentPixelFormat is
+					// Invalid; they never draw in depthless passes.
+					boolean needsNoDepth = inputs == 0 && !game.getShaderDefines().flags().contains(OIT_TRANSMITTANCE);
+					CopyRef ref = new CopyRef(sharedCopy(key, game, formats, sfx), formats,
+						subpassFor(sfx, formats, true, inputs),
+						needsNoDepth ? subpassFor(sfx, formats, false, inputs) : null);
+					ref.compiled = compileCopy(this.copier, ref.request, ref.withDepthSubpass, ref.formats);
+					if (ref.withoutDepthSubpass != null) {
+						ref.compiledNoDepth = compileCopy(this.copier, ref.request, ref.withoutDepthSubpass, ref.formats);
+					}
 					return ref;
 				});
 			}
@@ -2540,21 +2630,21 @@ public final class GbufferPlans implements AutoCloseable {
 	static RenderPipeline copyWithTargets(RenderPipeline game, GpuFormat[] formats, String suffix) {
 		ColorTargetState first = game.getColorTargetStates().get(0);
 		ColorTargetState[] targets = new ColorTargetState[formats.length];
-		targets[0] = new ColorTargetState(first.blendFunction(), formats[0], first.writeMask());
+		targets[0] = new ColorTargetState(first.blendFunction(), first.writeMask());
 		for (int attachment = 1; attachment < formats.length; attachment++) {
-			targets[attachment] = new ColorTargetState(Optional.empty(), formats[attachment], 0);
+			targets[attachment] = new ColorTargetState(Optional.empty(), 0);
 		}
 		List<VertexFormat> vertexFormats = game.getVertexFormatBindings();
 		Identifier location = Identifier.fromNamespaceAndPath(game.getLocation().getNamespace(),
 			game.getLocation().getPath() + suffix);
 		return new RenderPipeline(location, game.getShaders(), copyDefines(game, formats), game.getBindGroupLayouts(), targets,
 				game.getDepthStencilState(), game.getPolygonMode(), game.isCull(), vertexFormats.toArray(new VertexFormat[0]),
-				game.getPrimitiveTopology(), game.pushConstantSize(), game.getSortKey()) {
+				game.getPrimitiveTopology(), game.pushConstantSize()) {
 		};
 	}
 
-	/** The transmittance pipelines' coefficient count define (OIT_SNIPPET) and the flag that marks a transmittance pipeline. */
-	private static final String OIT_COEFFICIENT_COUNT = "OIT_COEFF_ATTACHMENT_COUNT";
+	/** The transmittance pipelines' target count define (OIT_SNIPPET) and the flag that marks a transmittance pipeline. */
+	private static final String OIT_COEFFICIENT_COUNT = "OIT_TRANSMITTANCE_TARGET_COUNT";
 	private static final String OIT_TRANSMITTANCE = "OIT_TRANSMITTANCE";
 
 	/**
@@ -2613,8 +2703,8 @@ public final class GbufferPlans implements AutoCloseable {
 			if (!SODIUM_TERRAIN_PATHS.contains(path)) {
 				continue;
 			}
-			ColorTargetState target = path.endsWith("translucent_terrain")
-				? new ColorTargetState(Optional.of(BlendFunction.TRANSLUCENT), GpuFormat.RGBA8_UNORM, -1)
+			ColorTargetState target = path.endsWith("terrain_translucent") || path.endsWith("translucent_terrain")
+				? new ColorTargetState(Optional.of(BlendFunction.TRANSLUCENT), -1)
 				: ColorTargetState.DEFAULT;
 			RenderPipeline.Builder builder = RenderPipeline.builder()
 				.withLocation(Identifier.fromNamespaceAndPath("sodium", path))

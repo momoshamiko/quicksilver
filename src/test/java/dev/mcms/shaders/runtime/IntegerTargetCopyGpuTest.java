@@ -8,8 +8,10 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import com.mojang.blaze3d.systems.RenderSystem;
 import com.mojang.renderpearl.api.device.GpuDevice;
-import com.mojang.renderpearl.api.pipeline.RenderPipeline;
-import com.mojang.renderpearl.api.pipeline.ShaderSource;
+import com.mojang.blaze3d.pipeline.PipelineBuilder;
+import com.mojang.blaze3d.pipeline.RenderPipeline;
+import com.mojang.blaze3d.pipeline.ShaderSource;
+import com.mojang.renderpearl.api.pipeline.RenderPassLayout;
 import com.mojang.renderpearl.api.pipeline.ShaderType;
 import dev.mcms.metal.BackendPassHarness;
 import dev.mcms.shaders.pack.DimensionPrograms;
@@ -34,6 +36,10 @@ import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Properties;
+import net.minecraft.client.CloudStatus;
+import net.minecraft.client.renderer.ShaderManager;
+import net.minecraft.client.renderer.pipeline.RenderPipelines;
+import net.minecraft.client.renderer.state.OptionsRenderState;
 import net.minecraft.resources.Identifier;
 import org.jspecify.annotations.Nullable;
 import org.junit.jupiter.api.BeforeAll;
@@ -77,19 +83,44 @@ class IntegerTargetCopyGpuTest {
 		}
 		assertTrue(model.problems().isEmpty(), "the test pack loads clean: " + model.problems());
 		DimensionPrograms dimension = model.rootFolder();
-		// The game pipelines whose transmittance pass writes two outputs (Noble's failing copies, all 26 of them).
-		List<RenderPipeline> transmittance = new ArrayList<>();
-		for (RenderPipeline pipeline : Engine.gamePipelines()) {
-			if (pipeline.getLocation().getPath().startsWith("pipeline/oit_transmittance_")) {
-				transmittance.add(pipeline);
-			}
+		// The game pipelines whose transmittance pass writes two outputs (MC 26.4 builds them dynamically when
+		// improvedTransparency is enabled).
+		java.util.LinkedHashMap<String, RenderPipeline> byName = new java.util.LinkedHashMap<>();
+		OptionsRenderState oit = new OptionsRenderState();
+		oit.improvedTransparency = true;
+		oit.improvedFog = false;
+		oit.cloudStatus = CloudStatus.FANCY;
+		RenderPipelines.dynamicPipelinesToPrecompile(new ShaderManager.PipelineCompilationContext(oit, false))
+			.forEach(key -> {
+				RenderPipeline pipeline = key.pipeline();
+				if (pipeline.getLocation().getPath().startsWith("pipeline/oit_transmittance_")) {
+					byName.putIfAbsent(pipeline.getLocation().toString(), pipeline);
+				}
+			});
+		// Also include the static OIT subpass pipelines (each declares 1..4 subpassInput attachments and/or writes gl_FragDepth).
+		for (RenderPipeline staticOit : List.of(
+				RenderPipelines.BLIT_DEPTH_BOUNDS,
+				RenderPipelines.OIT_DEPTH_BOUNDS_CULL,
+				RenderPipelines.OIT_COMPOSITE)) {
+			byName.putIfAbsent(staticOit.getLocation().toString(), staticOit);
 		}
+		List<RenderPipeline> transmittance = new ArrayList<>(byName.values());
 		assertFalse(transmittance.isEmpty(), "the game lists its oit_transmittance pipelines");
 
 		GpuDevice device = RenderSystem.getDevice();
 		List<String> refused = new ArrayList<>();
-		try (GameShaders shaders = new GameShaders()) {
-			GbufferPlans.GameCopier copier = copy -> compile(device, shaders, copy, refused);
+		try (GameShaders shaders = new GameShaders(); PipelineBuilder pipelineBuilder = new PipelineBuilder(device)) {
+			GbufferPlans.GameCopier copier = new GbufferPlans.GameCopier() {
+				@Override
+				public @Nullable Object compile(RenderPipeline copy) {
+					return null;
+				}
+
+				@Override
+				public @Nullable Object compile(RenderPipeline copy, RenderPassLayout.Subpass subpass) {
+					return IntegerTargetCopyGpuTest.compile(pipelineBuilder, shaders, copy, subpass, refused);
+				}
+			};
 			VertexLayoutRegistry.register(GbufferRoutingGpuTest.EXTENDED, TerrainLayout.layout(0), GbufferBuildSupport.TERRAIN_FACTS);
 			try (GbufferPlans plans = GbufferPlans.build(BackendPassHarness.contextOf(device), model, dimension,
 					CustomUniforms.of(model), dimension.union().colorFormats(), transmittance, copier)) {
@@ -106,10 +137,11 @@ class IntegerTargetCopyGpuTest {
 		}
 	}
 
-	/** Compiles one copy the way the game's pipeline cache does (FrontendGpuDevice.compilePipeline); null and noted when refused. */
-	private static @Nullable Object compile(GpuDevice device, ShaderSource shaders, RenderPipeline copy, List<String> refused) {
+	/** Compiles one copy the way the game's pipeline cache does (PipelineBuilder.compilePipeline); null and noted when refused. */
+	private static @Nullable Object compile(PipelineBuilder builder, ShaderSource shaders, RenderPipeline copy,
+			RenderPassLayout.Subpass subpass, List<String> refused) {
 		try {
-			return device.compilePipeline(copy, shaders, Runnable::run).join().finishCompile();
+			return builder.compilePipeline(copy, subpass, shaders, Runnable::run).join().finishCompile();
 		} catch (RuntimeException failed) {
 			refused.add(copy.getLocation() + ": " + failed.getMessage());
 			return null;

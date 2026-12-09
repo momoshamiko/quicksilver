@@ -1,8 +1,8 @@
 // Quicksilver: original code (ADR 0006), Apache-2.0.
 package dev.mcms.shaders.runtime;
 
-import com.mojang.renderpearl.api.pipeline.RenderPipeline;
-import com.mojang.renderpearl.api.vertex.VertexFormat;
+import com.mojang.blaze3d.pipeline.RenderPipeline;
+import com.mojang.blaze3d.vertex.VertexFormat;
 import dev.mcms.shaders.runtime.gbuffers.GbufferMapping;
 import dev.mcms.shaders.runtime.gbuffers.GbufferPhase;
 import dev.mcms.shaders.runtime.gbuffers.GbufferPlans;
@@ -48,8 +48,8 @@ final class GbufferRoutingDump {
 				lines.addAll(lines(plans, key, plans.planOf(name, strides), name, game));
 			}
 		}
-		for (String sodium : List.of("sodium:pipeline/solid_terrain", "sodium:pipeline/cutout_terrain",
-				"sodium:pipeline/translucent_terrain")) {
+		for (String sodium : List.of("sodium:pipeline/terrain_solid", "sodium:pipeline/terrain_cutout",
+				"sodium:pipeline/terrain_translucent")) {
 			lines.addAll(lines(plans, sodium, plans.planOf(sodium), sodium, null));
 		}
 		Collections.sort(lines);

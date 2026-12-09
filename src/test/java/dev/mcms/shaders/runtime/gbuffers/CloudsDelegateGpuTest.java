@@ -8,7 +8,7 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import com.mojang.renderpearl.api.buffers.GpuBuffer;
 import com.mojang.renderpearl.api.pipeline.BindGroupLayout.UniformDescription;
-import com.mojang.renderpearl.api.pipeline.RenderPipeline;
+import com.mojang.blaze3d.pipeline.RenderPipeline;
 import dev.mcms.metal.MetalBridge;
 import dev.mcms.shaders.metal.HeadlessGpu;
 import dev.mcms.shaders.metal.ShaderNative;
@@ -175,7 +175,7 @@ class CloudsDelegateGpuTest {
 				uniforms.update(inputs());
 				long[] frameBlock = upload(ctx, block(uniforms), toRelease);
 				GbufferDelegate delegate = new GbufferDelegate(plans, new TestBindings(targets, noise, frameBlock));
-				String clouds = "minecraft:pipeline/clouds", terrain = "minecraft:pipeline/translucent_terrain";
+				String clouds = "minecraft:pipeline/clouds", terrain = "minecraft:pipeline/entity_translucent";
 
 				DrawLog.frame(true);  // the block starts: the draws below are logged
 				beginPass(enc, delegate, plans, targets, GbufferPhase.TRANSLUCENT);
@@ -250,9 +250,7 @@ class CloudsDelegateGpuTest {
 
 	/** The game's own pipeline list the engine maps at install (Engine.gamePipelines). */
 	private static List<RenderPipeline> gamePipelines() {
-		List<RenderPipeline> all = new ArrayList<>(net.minecraft.client.renderer.RenderPipelines.requiredPipelines());
-		all.addAll(net.minecraft.client.renderer.RenderPipelines.optionalPipelines());
-		return all;
+		return GbufferFixtures.gamePipelines();
 	}
 
 	private static RenderPipeline gamePipeline(String name) {

@@ -22,6 +22,7 @@ import com.mojang.renderpearl.api.device.DeviceInfo;
 import com.mojang.renderpearl.api.device.DeviceLimits;
 import com.mojang.renderpearl.api.device.DeviceType;
 import com.mojang.renderpearl.api.device.HintsAndWorkarounds;
+import com.mojang.renderpearl.api.pipeline.CompiledRenderPipeline;
 import com.mojang.renderpearl.api.textures.AddressMode;
 import com.mojang.renderpearl.api.textures.FilterMode;
 import com.mojang.renderpearl.api.textures.GpuSampler;
@@ -123,10 +124,10 @@ final class MetalDevice implements GpuDeviceBackend {
 			this.arenaReserve = reserve.bytes();
 			LOG.info("Sodium arena reserve {} bytes: {}", reserve.bytes(), reserve.reason());
 			this.info = new DeviceInfo(
-				MemoryUtil.memUTF8(name), "Apple", "Metal (Quicksilver 0.2.7, from mcopt 0.3.0-alpha.2)", true, "Metal", 1.0F,
-				new DeviceLimits(16, 256, 16384, Native.maxBufferLength(this.ctx), Integer.MAX_VALUE, 8, Integer.MAX_VALUE),
+				MemoryUtil.memUTF8(name), "Apple", "Metal (Quicksilver 0.3.0, from mcopt 0.3.0-alpha.2)", true, "Metal", 1.0F,
+				new DeviceLimits(16, 256, 16384, Native.maxBufferLength(this.ctx), Integer.MAX_VALUE, 8, 1 << 27),
 				// Every multi-draw form is a native loop of Metal draws, so all of them are "supported".
-				new DeviceFeatures(true, true, true, true, true, true, true, true),
+				new DeviceFeatures(false, true, true, true, true, true, true, true, true),
 				Set.of(),
 				new HintsAndWorkarounds(false, false, true, false),
 				DeviceType.INTEGRATED);
@@ -150,7 +151,8 @@ final class MetalDevice implements GpuDeviceBackend {
 	}
 
 	@Override
-	public GpuSurfaceBackend createSurface(long windowHandle, BooleanSupplier isIconified) {
+	public GpuSurfaceBackend createSurface(long windowHandle, BooleanSupplier isIconified, boolean dxgiSurface) {
+		if (dxgiSurface) throw new IllegalArgumentException("Metal backend does not support DXGI surfaces");
 		return new MetalSurface(this.ctx, this.encoder, windowHandle);
 	}
 
@@ -167,7 +169,9 @@ final class MetalDevice implements GpuDeviceBackend {
 	@Override
 	public GpuTexture createTexture(@Nullable String label, @GpuTexture.Usage int usage, GpuFormat format, int width, int height, int layers, int mips) {
 		// MTLTextureUsage: ShaderRead 1, ShaderWrite 2, RenderTarget 4. Copies need no usage bit in Metal.
-		int mtlUsage = ((usage & GpuTexture.USAGE_TEXTURE_BINDING) != 0 ? 1 : 0) | ((usage & GpuTexture.USAGE_RENDER_ATTACHMENT) != 0 ? 4 : 0);
+		// Render attachments also carry ShaderRead so subsequent subpasses can sample them as INPUT_ATTACHMENTs.
+		int mtlUsage = ((usage & GpuTexture.USAGE_TEXTURE_BINDING) != 0 ? 1 : 0)
+			| ((usage & GpuTexture.USAGE_RENDER_ATTACHMENT) != 0 ? (4 | 1) : 0);
 		// Shaderpacks sample the game's depth (depthtex0) too.
 		boolean cube = (usage & GpuTexture.USAGE_CUBEMAP_COMPATIBLE) != 0;
 		long handle = Native.textureNew(this.ctx, MetalConst.pixelFormat(format), width, height, layers, mips, Math.max(1, mtlUsage), cube ? 1 : 0);
@@ -237,7 +241,7 @@ final class MetalDevice implements GpuDeviceBackend {
 	}
 
 	@Override
-	public BackendRenderPipeline.Pending compilePipeline(BackendRenderPipeline.CreateInfo info) {
+	public BackendRenderPipeline.Pending compilePipeline(CompiledRenderPipeline.CreateInfo info) {
 		// Called on a worker thread by the frontend; Metal pipeline creation is thread-safe, so compile right here.
 		MetalPipeline pipeline = MetalPipeline.compile(this.encoder, info);
 		return () -> pipeline;

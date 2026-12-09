@@ -2,8 +2,8 @@
 package dev.mcms.shaders.runtime.gbuffers;
 
 import com.mojang.renderpearl.api.GpuFormat;
-import com.mojang.renderpearl.api.vertex.VertexFormat;
-import com.mojang.renderpearl.api.vertex.VertexFormatElement;
+import com.mojang.blaze3d.vertex.VertexFormat;
+import com.mojang.blaze3d.vertex.VertexFormatElement;
 import dev.mcms.glsl.msl.ProgramRequest;
 import java.util.ArrayList;
 import java.util.List;

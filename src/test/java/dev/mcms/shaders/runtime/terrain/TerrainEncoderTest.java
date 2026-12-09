@@ -3,7 +3,7 @@ package dev.mcms.shaders.runtime.terrain;
 
 import static org.junit.jupiter.api.Assertions.assertArrayEquals;
 import static org.junit.jupiter.api.Assertions.assertEquals;
-import static org.junit.jupiter.api.Assumptions.assumeTrue;
+import static org.junit.jupiter.api.Assertions.assertNotNull;
 
 import java.io.File;
 import java.lang.foreign.Arena;
@@ -42,62 +42,16 @@ class TerrainEncoderTest {
 	@Test
 	void theTwentyCompactBytesAreBitIdenticalToSodiumsEncoderOn094() throws Exception {
 		String jar = System.getProperty("mcms.test.sodium.094");
-		assumeTrue(jar != null, "the 0.9.4 jar path was not set");
+		assertNotNull(jar, "the 0.9.4+mc26.4 jar path must be set by build.gradle");
 		for (float texelBias = 0; texelBias <= 1; texelBias += 0.25f) {
 			TerrainVertex[] quad = quad(POSITIONS, UVS, texelBias);
 			byte[] mine = write(new TerrainEncoder(), quad, 0x25, 42);
 			byte[] sodium = writeSodiumFromJar(jar, quad, 0x25, 42);
-			assertCompactBytesEqual(sodium, mine, "0.9.4, bias " + texelBias);
+			assertCompactBytesEqual(sodium, mine, "0.9.4+mc26.4, bias " + texelBias);
 		}
 	}
 
-	@Test
-	void theTwentyCompactBytesAreBitIdenticalToSodiumsEncoderOn094Beta3() throws Exception {
-		String jar = System.getProperty("mcms.test.sodium.094beta3");
-		assumeTrue(jar != null, "the 0.9.4-beta.3 jar path was not set");
-		for (float texelBias = 0; texelBias <= 1; texelBias += 0.25f) {
-			TerrainVertex[] quad = quad(POSITIONS, UVS, texelBias);
-			byte[] mine = write(new TerrainEncoder(), quad, 0x25, 42);
-			byte[] sodium = writeSodiumFromJar(jar, quad, 0x25, 42);
-			assertCompactBytesEqual(sodium, mine, "0.9.4-beta.3, bias " + texelBias);
-		}
-	}
-
-	@Test
-	void theTwentyCompactBytesAreBitIdenticalToSodiumsEncoderOn093() throws Exception {
-		String jar = System.getProperty("mcms.test.sodium.093");
-		assumeTrue(jar != null, "the 0.9.3 jar path was not set");
-		for (float texelBias = 0; texelBias <= 1; texelBias += 0.25f) {
-			TerrainVertex[] quad = quad(POSITIONS, UVS, texelBias);
-			byte[] mine = write(new TerrainEncoder(), quad, 0x25, 42);
-			byte[] sodium = writeSodiumFromJar(jar, quad, 0x25, 42);
-			assertCompactBytesEqual(sodium, mine, "0.9.3, bias " + texelBias);
-		}
-	}
-
-	@Test
-	void theTwentyCompactBytesAreBitIdenticalToSodiumsEncoderOnBeta5() throws Exception {
-		String jar = System.getProperty("mcms.test.sodium.beta5");
-		assumeTrue(jar != null, "the beta.5 jar path was not set");
-		for (float texelBias = 0; texelBias <= 1; texelBias += 0.25f) {
-			TerrainVertex[] quad = quad(POSITIONS, UVS, texelBias);
-			byte[] mine = write(new TerrainEncoder(), quad, 0x25, 42);  // (material bits, section index)
-			byte[] sodium = writeSodiumFromJar(jar, quad, 0x25, 42);
-			assertCompactBytesEqual(sodium, mine, "beta.5, bias " + texelBias);
-		}
-	}
-
-	@Test
-	void theTwentyCompactBytesAreBitIdenticalToSodiumsEncoderOnBeta1() throws Exception {
-		String jar = System.getProperty("mcms.test.sodium.beta1");
-		assumeTrue(jar != null, "the beta.1 jar path was not set");
-		for (float texelBias = 0; texelBias <= 1; texelBias += 0.25f) {
-			TerrainVertex[] quad = quad(POSITIONS, UVS, texelBias);
-			byte[] mine = write(new TerrainEncoder(), quad, 0x25, 42);
-			byte[] sodium = writeSodiumFromJar(jar, quad, 0x25, 42);
-			assertCompactBytesEqual(sodium, mine, "beta.1, bias " + texelBias);
-		}
-	}
+	// Secondary 26.3 Sodium jars (0.9.3-beta.1..0.9.4-beta.3) are not on the MC 26.4 classpath (ADR 0013).
 
 	@Test
 	void theExtensionBytesCarryIdFluidNormalTangentMidBlockAndSpriteCentre() {

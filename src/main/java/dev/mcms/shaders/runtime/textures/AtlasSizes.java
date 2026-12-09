@@ -6,6 +6,7 @@ import com.mojang.renderpearl.api.textures.GpuTextureView;
 import java.util.Arrays;
 import java.util.function.BiConsumer;
 import net.minecraft.client.renderer.texture.TextureAtlas;
+import net.minecraft.client.renderer.texture.TextureResources;
 import net.minecraft.resources.Identifier;
 import org.jspecify.annotations.Nullable;
 import org.slf4j.Logger;
@@ -65,13 +66,14 @@ public final class AtlasSizes {
 	 * has not uploaded it) is skipped: its getTexture throws.
 	 */
 	private void visit(Identifier key, TextureAtlas atlas) {
-		GpuTexture texture;
+		TextureResources resources;
 		try {
-			texture = atlas.getTexture();
+			resources = atlas.getTexture();
 		} catch (IllegalStateException notUploaded) {
 			return;
 		}
-		if (!texture.isClosed()) {
+		GpuTexture texture = resources == null ? null : resources.texture();
+		if (texture != null && !texture.isClosed()) {
 			add(texture, atlas.location().equals(TextureAtlas.LOCATION_BLOCKS));
 		}
 	}

@@ -7,10 +7,10 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import com.mojang.renderpearl.api.pipeline.BindGroupLayout.UniformDescription;
 import com.mojang.renderpearl.api.pipeline.PrimitiveTopology;
-import com.mojang.renderpearl.api.pipeline.RenderPipeline;
+import com.mojang.blaze3d.pipeline.RenderPipeline;
 import com.mojang.renderpearl.api.pipeline.UniformType;
-import com.mojang.renderpearl.api.vertex.VertexFormat;
-import com.mojang.renderpearl.api.vertex.VertexFormatElement;
+import com.mojang.blaze3d.vertex.VertexFormat;
+import com.mojang.blaze3d.vertex.VertexFormatElement;
 import dev.mcms.metal.MetalBridge;
 import dev.mcms.shaders.metal.HeadlessGpu;
 import dev.mcms.shaders.metal.ShaderNative;
@@ -142,7 +142,7 @@ class ClassesFinalGpuTest {
 
 				// One frame: the clears, the sky and opaque passes the takeover redirects, the phase flip, the composite.
 				frame.clearHook(enc, null, targets, blocks);
-				drawThrough(gpu, enc, toRelease, delegate, plans, targets, "minecraft:pipeline/sky", GbufferPhase.SKY,
+				drawThrough(gpu, enc, toRelease, delegate, plans, targets, "minecraft:pipeline/sky_disc", GbufferPhase.SKY,
 					-1.0f, 0.0f, 0.4f, List.of());
 				drawThrough(gpu, enc, toRelease, delegate, plans, targets, "minecraft:pipeline/entity_solid",
 					GbufferPhase.OPAQUE, 0.0f, 1.0f, -0.2f,
@@ -170,9 +170,7 @@ class ClassesFinalGpuTest {
 
 	/** The game's own pipeline list the engine maps at install (Engine.gamePipelines). */
 	private static List<RenderPipeline> gamePipelines() {
-		List<RenderPipeline> all = new ArrayList<>(net.minecraft.client.renderer.RenderPipelines.requiredPipelines());
-		all.addAll(net.minecraft.client.renderer.RenderPipelines.optionalPipelines());
-		return all;
+		return GbufferFixtures.gamePipelines();
 	}
 
 	/**

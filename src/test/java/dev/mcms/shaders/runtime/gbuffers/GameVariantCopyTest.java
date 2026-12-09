@@ -12,7 +12,7 @@ import com.mojang.renderpearl.api.pipeline.BlendFunction;
 import com.mojang.renderpearl.api.pipeline.ColorTargetState;
 import com.mojang.renderpearl.api.pipeline.DepthStencilState;
 import com.mojang.renderpearl.api.pipeline.PrimitiveTopology;
-import com.mojang.renderpearl.api.pipeline.RenderPipeline;
+import com.mojang.blaze3d.pipeline.RenderPipeline;
 import java.util.Optional;
 import net.minecraft.resources.Identifier;
 import org.junit.jupiter.api.Test;
@@ -39,19 +39,22 @@ class GameVariantCopyTest {
 
 	@Test
 	void maskedAttachmentsAreNotWrittenAndTheGameBlendStaysOnAttachmentZero() {
+		GpuFormat[] formats = new GpuFormat[] {GpuFormat.RGBA8_UNORM, GpuFormat.RGBA16_FLOAT, GpuFormat.RGBA8_UNORM};
 		RenderPipeline copy = GbufferPlans.copyWithTargets(
-			game(new ColorTargetState(Optional.of(BlendFunction.TRANSLUCENT), GpuFormat.RGBA8_UNORM, -1)),
-			new GpuFormat[] {GpuFormat.RGBA8_UNORM, GpuFormat.RGBA16_FLOAT, GpuFormat.RGBA8_UNORM}, "/qs_test");
+			game(new ColorTargetState(Optional.of(BlendFunction.TRANSLUCENT), -1)),
+			formats, "/qs_test");
 		ColorTargetState[] targets = copy.getColorTargetStates().toArray(new ColorTargetState[0]);
 		assertEquals(3, targets.length, "one target per attachment of the group");
 		assertTrue(targets[0].blendFunction().isPresent(), "attachment 0 keeps the game's blend");
 		assertEquals(-1, targets[0].writeMask(), "attachment 0 keeps the game's write mask");
-		assertEquals(GpuFormat.RGBA8_UNORM, targets[0].format());
 		for (int k = 1; k < targets.length; k++) {
 			assertFalse(targets[k].blendFunction().isPresent(), "attachment " + k + " has no blend");
 			assertEquals(0, targets[k].writeMask(), "attachment " + k + " is masked: no write");
 		}
-		assertEquals(GpuFormat.RGBA16_FLOAT, targets[1].format(), "each masked attachment keeps its group's format");
+		var subpass = GbufferPlans.subpassFor("/qs_test", formats, true);
+		assertEquals(GpuFormat.RGBA8_UNORM, subpass.renderPassLayout().attachmentFormats().get(0));
+		assertEquals(GpuFormat.RGBA16_FLOAT, subpass.renderPassLayout().attachmentFormats().get(1),
+			"each masked attachment keeps its group's format on the subpass");
 	}
 
 	@Test

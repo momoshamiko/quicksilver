@@ -412,7 +412,7 @@ public final class ShadowTerrain {
 			this.prepared = true;
 		}
 		chunkRenderer.render(shadowMatrices, lists, pass, cameraTransform, fogParameters, this.translucentSorted, renderPass,
-			textureSampler, globals, timeInfo, null);
+			globals, timeInfo, null, false);
 	}
 
 	/** Fills the light's batches of every pass, with the block face culling option off (see {@link #draw}). */

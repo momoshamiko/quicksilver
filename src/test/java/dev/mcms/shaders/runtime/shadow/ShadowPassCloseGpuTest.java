@@ -13,6 +13,7 @@ import com.mojang.renderpearl.api.textures.GpuTextureView;
 import dev.mcms.metal.BackendPassHarness;
 import java.util.Optional;
 import java.util.OptionalDouble;
+import net.minecraft.client.renderer.RenderPassLayouts;
 import org.junit.jupiter.api.Tag;
 import org.junit.jupiter.api.Test;
 
@@ -33,7 +34,7 @@ class ShadowPassCloseGpuTest {
 		GpuTextureView view = device.createTextureView(texture);
 		try {
 			CommandEncoder commands = device.createCommandEncoder();
-			RenderPass pass = commands.createRenderPass(() -> "shadow close", view, Optional.empty(), null,
+			RenderPass pass = commands.createRenderPass(() -> "shadow close", RenderPassLayouts.COLOR_ONLY, view, Optional.empty(), null,
 				OptionalDouble.empty());
 			pass.pushDebugGroup(() -> "game group a");
 			pass.pushDebugGroup(() -> "game group b");
@@ -43,7 +44,7 @@ class ShadowPassCloseGpuTest {
 			assertEquals(0, ShadowPassOps.openDebugGroups(pass), "the groups were popped before the close");
 
 			// The encoder is usable again: a second pass opens and closes.
-			RenderPass again = commands.createRenderPass(() -> "shadow close again", view, Optional.empty(), null,
+			RenderPass again = commands.createRenderPass(() -> "shadow close again", RenderPassLayouts.COLOR_ONLY, view, Optional.empty(), null,
 				OptionalDouble.empty());
 			assertDoesNotThrow(again::close);
 		} finally {

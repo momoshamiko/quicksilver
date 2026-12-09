@@ -4,8 +4,8 @@ package dev.mcms.shaders.runtime;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
-import com.mojang.renderpearl.api.pipeline.RenderPipeline;
-import com.mojang.renderpearl.api.vertex.VertexFormat;
+import com.mojang.blaze3d.pipeline.RenderPipeline;
+import com.mojang.blaze3d.vertex.VertexFormat;
 import dev.mcms.shaders.metal.HeadlessGpu;
 import dev.mcms.shaders.pack.PackModel;
 import dev.mcms.shaders.pack.PackSource;
@@ -50,10 +50,12 @@ class GbufferCoverageGpuTest {
 
 	/**
 	 * Locations that still draw through the game's variant, with the cause (open; the test fails when one starts to draw
-	 * through a pack program, so the entry is removed then). Empty since the clouds prologue: clouds, flat_clouds and
-	 * the OIT transmittance variant draw through the pack's gbuffers_clouds (CloudsLayout, plan.md E4's clouds bullet).
+	 * through a pack program, so the entry is removed then). In MC 26.4, vanilla {@code minecraft:pipeline/terrain_*}
+	 * pulls baked quad data from {@code BindGroupLayouts.TERRAIN_INFO} texel buffers with no vertex format (or instanced
+	 * chunk metadata under multi-draw); Quicksilver renders live terrain through Sodium's {@code sodium:pipeline/terrain_*}
+	 * pipelines, verified in {@link #sodiumsTerrainPipelinesAndUnmappedWorldPipelinesArePlanned}.
 	 */
-	private static final Set<String> KNOWN_OPEN = Set.of();
+	private static final Set<String> KNOWN_OPEN = Set.of("terrain_solid", "terrain_cutout", "terrain_translucent");
 
 	@BeforeAll
 	static void loadPack() throws Exception {
@@ -132,13 +134,13 @@ class GbufferCoverageGpuTest {
 			GbufferPlans plans = set.plans();
 			assertNotNull(plans, "the pack's gbuffers plans must build: " + set.notes());
 			StringBuilder failures = new StringBuilder();
-			for (String pass : List.of("solid_terrain", "cutout_terrain", "translucent_terrain")) {
+			for (String pass : List.of("terrain_solid", "terrain_cutout", "terrain_translucent")) {
 				GbufferPlans.Plan plan = plans.planOf("sodium:pipeline/" + pass);
 				if (plan == null) {
 					failures.append("sodium:pipeline/").append(pass).append(": no plan\n");
 					continue;
 				}
-				GbufferPhase phase = pass.equals("translucent_terrain") ? GbufferPhase.TRANSLUCENT : GbufferPhase.OPAQUE;
+				GbufferPhase phase = pass.equals("terrain_translucent") ? GbufferPhase.TRANSLUCENT : GbufferPhase.OPAQUE;
 				GbufferPlans.Variant variant = plan.variant(PassKind.GBUFFERS, phase);
 				if (!(variant instanceof GbufferPlans.PackVariant pv) || pv.program().isEmpty()) {
 					failures.append("sodium:pipeline/").append(pass).append(' ').append(phase).append(": ")

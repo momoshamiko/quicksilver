@@ -17,6 +17,7 @@ import java.util.Optional;
 import java.util.OptionalDouble;
 import net.minecraft.client.Minecraft;
 import net.minecraft.client.renderer.GameRenderer;
+import net.minecraft.client.renderer.RenderPassLayouts;
 import net.minecraft.client.renderer.RenderBuffers;
 import net.minecraft.client.renderer.StagedVertexBuffer;
 import net.minecraft.client.renderer.SubmitNodeStorage;
@@ -255,7 +256,7 @@ public final class HandRenderer {
 	private void drawTranslucentHandInPass(GpuTextureView colorView, GpuTextureView depthView) {
 		GpuDevice device = RenderSystem.getDevice();
 		CommandEncoder encoder = device.createCommandEncoder();
-		RenderPass pass = encoder.createRenderPass(() -> "Quicksilver: item in hand", colorView,
+		RenderPass pass = encoder.createRenderPass(() -> "Quicksilver: item in hand", RenderPassLayouts.COLOR_DEPTH, colorView,
 			Optional.empty(), depthView, OptionalDouble.empty());
 		try {
 			RenderSystem.bindDefaultUniforms(pass);

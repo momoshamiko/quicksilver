@@ -32,11 +32,4 @@ abstract class EngineCloudRendererMixin {
 			ci.cancel();
 		}
 	}
-
-	@Inject(method = "renderOit", at = @At("HEAD"), cancellable = true)
-	private void mcms$skipOitWhileCloudsOff(CallbackInfo ci) {
-		if (Engine.get().skipsVanillaClouds()) {
-			ci.cancel();
-		}
-	}
 }

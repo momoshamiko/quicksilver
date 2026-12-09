@@ -11,6 +11,7 @@ import com.mojang.renderpearl.api.textures.GpuTexture;
 import com.mojang.renderpearl.api.textures.GpuTextureView;
 import dev.mcms.metal.BackendPassHarness;
 import net.minecraft.client.renderer.texture.TextureAtlas;
+import net.minecraft.client.renderer.texture.TextureResources;
 import net.minecraft.data.AtlasIds;
 import net.minecraft.resources.Identifier;
 import org.junit.jupiter.api.BeforeAll;
@@ -121,7 +122,7 @@ class AtlasSizesGpuTest {
 		try {
 			AtlasSizes sizes = new AtlasSizes();
 			// The block atlas has no texture yet: its getTexture throws, and the refresh must not.
-			TextureAtlas notUploaded = new TextureAtlas(TextureAtlas.LOCATION_BLOCKS);
+			TextureAtlas notUploaded = new TextureAtlas(null, TextureAtlas.LOCATION_BLOCKS);
 			sizes.refresh(visitor -> {
 				visitor.accept(AtlasIds.BLOCKS, notUploaded);
 				visitor.accept(AtlasIds.PARTICLES, uploaded(TextureAtlas.LOCATION_PARTICLES, particles));
@@ -142,11 +143,11 @@ class AtlasSizesGpuTest {
 
 	/** The game's atlas at {@code location}, holding {@code held} as its uploaded texture. */
 	private static TextureAtlas uploaded(Identifier location, GpuTexture held) {
-		// Not named texture: inside the subclass that name is AbstractTexture's own field, which is null here.
-		return new TextureAtlas(location) {
+		TextureResources resources = new TextureResources(held, null, null);
+		return new TextureAtlas(null, location) {
 			@Override
-			public GpuTexture getTexture() {
-				return held;
+			public TextureResources getTexture() {
+				return resources;
 			}
 		};
 	}

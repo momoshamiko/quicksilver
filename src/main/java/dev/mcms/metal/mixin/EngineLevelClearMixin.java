@@ -3,28 +3,47 @@ package dev.mcms.metal.mixin;
 
 import dev.mcms.shaders.runtime.Engine;
 import net.minecraft.client.renderer.LevelRenderer;
-import org.joml.Vector4f;
+import net.minecraft.client.renderer.state.OptionsRenderState;
+import org.spongepowered.asm.mixin.Final;
 import org.spongepowered.asm.mixin.Mixin;
+import org.spongepowered.asm.mixin.Shadow;
 import org.spongepowered.asm.mixin.injection.At;
 import org.spongepowered.asm.mixin.injection.Inject;
 import org.spongepowered.asm.mixin.injection.callback.CallbackInfo;
 
 /**
- * The engine's clear hook (plan.md E4, "Frame order": the frame graph's "clear" pass receives the pack targets' clears).
- * The game's "clear" pass is {@code LevelRenderer.lambda$render$0(Vector4f)V}: it clears the main colour and depth
- * ({@code clearColorAndDepthTextures}, bytecodes 40-45) and returns at bytecode 50, its only {@code return}. The hook
- * runs at that return, so the game's clear of the main target stays and the engine's targets are cleared and the
- * prepare passes run before the sky pass. Javap of minecraft-merged-deobf-26.3.jar, 2026-11-14: the method has one
- * {@code return} (bytecode 50) and its name is unique in {@code LevelRenderer}.
+ * The engine's clear hook (plan.md E4, "Frame order"): in Minecraft 26.4 the separate frame-graph "clear" pass
+ * ({@code lambda$render$0}) was folded into {@code lambda$addMainPass$0}'s main render pass clear, and
+ * {@code optionsRenderState.improvedFog} splits sky rendering into an offscreen target blitted after solid terrain.
  *
- * <p>Inert while no set is active: {@link Engine#clearHook()} returns on its state check.
- * An engine mixin ({@code McmsMetalMixinPlugin}); Vitrail cannot load beside Quicksilver: fabric.mod.json breaks it (E10).
+ * <ul>
+ * <li>At {@code LevelRenderer.render} HEAD, while the takeover serves the world ({@link Engine#useClassicTransparency()}),
+ * {@code optionsRenderState.improvedFog} is cleared for this frame so sky draws into the main pass before opaque
+ * terrain (the game re-extracts {@code OptionsRenderState} every frame).</li>
+ * <li>At {@code lambda$addMainPass$0} HEAD, no render pass is open: {@link Engine#clearHook()} clears the pack's
+ * targets and depth, runs {@code prepare} passes, primes targets and draws the horizon before the main pass opens.</li>
+ * </ul>
+ *
+ * <p>Inert while no set is active: {@link Engine#clearHook()} and {@link Engine#useClassicTransparency()} return on
+ * their state checks. An engine mixin ({@code McmsMetalMixinPlugin}).
  */
 @Mixin(LevelRenderer.class)
 abstract class EngineLevelClearMixin {
 
-	@Inject(method = "lambda$render$0", at = @At("RETURN"))
-	private void mcms$engineClear(Vector4f fogColor, CallbackInfo ci) {
+	@Shadow
+	@Final
+	private OptionsRenderState optionsRenderState;
+
+	@Inject(method = "render(Lcom/mojang/blaze3d/resource/GraphicsResourceAllocator;ZLnet/minecraft/client/renderer/state/level/CameraRenderState;Lcom/mojang/renderpearl/api/buffers/GpuBufferSlice;Z)V",
+		at = @At("HEAD"))
+	private void mcms$disableImprovedFogWhileActive(CallbackInfo ci) {
+		if (Engine.get().useClassicTransparency()) {
+			this.optionsRenderState.improvedFog = false;
+		}
+	}
+
+	@Inject(method = "lambda$addMainPass$0", at = @At("HEAD"))
+	private void mcms$engineClear(CallbackInfo ci) {
 		Engine.get().clearHook();
 	}
 }

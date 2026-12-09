@@ -4,6 +4,7 @@ package dev.mcms.metal;
 import com.mojang.renderpearl.api.GpuFormat;
 import com.mojang.renderpearl.api.commands.RenderPass;
 import com.mojang.renderpearl.api.commands.RenderPassDescriptor;
+import com.mojang.renderpearl.api.device.GpuDebugOptions;
 import com.mojang.renderpearl.api.device.GpuDevice;
 import com.mojang.renderpearl.api.pipeline.BindGroupLayout.UniformDescription;
 import com.mojang.renderpearl.api.textures.GpuTexture;
@@ -13,6 +14,7 @@ import com.mojang.renderpearl.backend.api.RenderPassBackend;
 import com.mojang.renderpearl.frontend.FrontendCommandEncoder;
 import com.mojang.renderpearl.frontend.FrontendGpuDevice;
 import java.util.List;
+import net.minecraft.client.renderer.RenderPassLayouts;
 
 /**
  * The backend's own pass objects for a GPU test outside this package (2026-11-14, E4 clouds): {@link MetalRenderPass}
@@ -40,7 +42,8 @@ public final class BackendPassHarness {
 	 */
 	public static RenderPassBackend openPass(Object encoder, boolean hasDepth, int width, int height,
 			PassDelegate delegate) {
-		return new MetalRenderPass((MetalEncoder) encoder, hasDepth, 0, 0, width, height, delegate, 0, width, height, 1f, 1f);
+		return new MetalRenderPass((MetalEncoder) encoder, hasDepth, 0, 0, width, height, delegate, 0, 0, width, height, 1f, 1f,
+			null, null);
 	}
 
 	/**
@@ -53,8 +56,9 @@ public final class BackendPassHarness {
 		MetalTexture texture = new MetalTexture((MetalEncoder) encoder, handle, GpuTexture.USAGE_RENDER_ATTACHMENT, label,
 			GpuFormat.RGBA8_UNORM, width, height, 1, 1);
 		MetalTexture.View view = new MetalTexture.View((MetalEncoder) encoder, texture, 0, 1);
-		return RenderPassDescriptor.builder(() -> label).withColorAttachment(view)
-			.withRenderArea(new RenderPass.RenderArea(0, 0, width, height)).build();
+		RenderPassDescriptor.Builder builder = RenderPassDescriptor.builder(() -> label, RenderPassLayouts.COLOR_ONLY);
+		builder.withAttachment(view);
+		return builder.build(new RenderPass.RenderArea(0, 0, width, height));
 	}
 
 	/** A backend pipeline object over Metal states a test built (see {@link MetalPipeline#withStates}). */
@@ -83,7 +87,7 @@ public final class BackendPassHarness {
 	 * only through {@code RenderSystem.getDevice()} (the block-entity split's two-staged-buffer test, 2026-11-14).
 	 */
 	public static com.mojang.renderpearl.api.device.GpuDevice newDevice() throws Exception {
-		return new MetalBackend().createDevice(new com.mojang.renderpearl.api.device.GpuDebugOptions(0, false, false, false));
+		return new MetalBackend().createDevice("QuicksilverTest", 1, new GpuDebugOptions(0, false, false, false, false, false));
 	}
 
 	/** The native context of a device from {@link #newDevice}: the textures it makes and the encoders on it share it. */

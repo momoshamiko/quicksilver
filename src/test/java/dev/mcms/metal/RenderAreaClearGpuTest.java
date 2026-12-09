@@ -7,6 +7,7 @@ import static org.junit.jupiter.api.Assertions.assertFalse;
 import com.mojang.renderpearl.api.GpuFormat;
 import com.mojang.renderpearl.api.commands.RenderPass;
 import com.mojang.renderpearl.api.commands.RenderPassDescriptor;
+import com.mojang.renderpearl.api.pipeline.RenderPassLayout;
 import com.mojang.renderpearl.api.textures.GpuTexture;
 import dev.mcms.shaders.metal.HeadlessGpu;
 import java.lang.foreign.MemorySegment;
@@ -16,7 +17,9 @@ import java.util.ArrayList;
 import java.util.List;
 import java.util.Optional;
 import java.util.OptionalDouble;
+import net.minecraft.client.renderer.RenderPassLayouts;
 import org.joml.Vector4f;
+import org.jspecify.annotations.Nullable;
 import org.junit.jupiter.api.Tag;
 import org.junit.jupiter.api.Test;
 
@@ -40,25 +43,16 @@ class RenderAreaClearGpuTest {
 			MetalTexture.View depth = textureView(encoder, gpu.context(), GpuFormat.D32_FLOAT, w, h, 1, 0, "depth");
 			try {
 				// Seed the entire depth attachment to 0.75.
-				openAndSubmit(encoder, RenderPassDescriptor.builder(() -> "seed")
-					.withColorAttachment(color, Optional.of(new Vector4f(0, 0, 0, 1)))
-					.withDepthAttachment(depth, OptionalDouble.of(0.75))
-					.withRenderArea(new RenderPass.RenderArea(0, 0, w, h))
-					.build());
+				openAndSubmit(encoder, colorDepth("seed", color, new Vector4f(0, 0, 0, 1), depth, 0.75f,
+					new RenderPass.RenderArea(0, 0, w, h)));
 
 				// Left cascade [0..31]: clear depth to 0.25.
-				openAndSubmit(encoder, RenderPassDescriptor.builder(() -> "cascade-0")
-					.withColorAttachment(color, Optional.empty())
-					.withDepthAttachment(depth, OptionalDouble.of(0.25))
-					.withRenderArea(new RenderPass.RenderArea(0, 0, 32, h))
-					.build());
+				openAndSubmit(encoder, colorDepth("cascade-0", color, null, depth, 0.25f,
+					new RenderPass.RenderArea(0, 0, 32, h)));
 
 				// Right cascade [32..63] on the same attachments (merges into the open encoder): clear depth to 0.0.
-				openAndSubmit(encoder, RenderPassDescriptor.builder(() -> "cascade-1")
-					.withColorAttachment(color, Optional.empty())
-					.withDepthAttachment(depth, OptionalDouble.of(0.0))
-					.withRenderArea(new RenderPass.RenderArea(32, 0, 32, h))
-					.build());
+				openAndSubmit(encoder, colorDepth("cascade-1", color, null, depth, 0.0f,
+					new RenderPass.RenderArea(32, 0, 32, h)));
 
 				float[] pixels = readDepth(encoder, gpu.context(), depth.metalTexture(), w, h);
 				for (int y = 0; y < h; y++) {
@@ -81,15 +75,9 @@ class RenderAreaClearGpuTest {
 			MetalEncoder encoder = new MetalEncoder(gpu.context(), false);
 			MetalTexture.View depth = textureView(encoder, gpu.context(), GpuFormat.D32_FLOAT, w, h, 1, 0, "depth-only");
 			try {
-				openAndSubmit(encoder, RenderPassDescriptor.builder(() -> "seed")
-					.withDepthAttachment(depth, OptionalDouble.of(0.8))
-					.withRenderArea(new RenderPass.RenderArea(0, 0, w, h))
-					.build());
+				openAndSubmit(encoder, depthOnly("seed", depth, 0.8f, new RenderPass.RenderArea(0, 0, w, h)));
 
-				openAndSubmit(encoder, RenderPassDescriptor.builder(() -> "dirty-rect")
-					.withDepthAttachment(depth, OptionalDouble.of(0.1))
-					.withRenderArea(new RenderPass.RenderArea(16, 20, 24, 18))
-					.build());
+				openAndSubmit(encoder, depthOnly("dirty-rect", depth, 0.1f, new RenderPass.RenderArea(16, 20, 24, 18)));
 
 				float[] pixels = readDepth(encoder, gpu.context(), depth.metalTexture(), w, h);
 				for (int y = 0; y < h; y++) {
@@ -116,11 +104,8 @@ class RenderAreaClearGpuTest {
 			try {
 				// Deferred whole-texture clear (0.9) followed immediately by a partial-area pass clearing [0..31] to 0.0.
 				encoder.clearDepthTexture(depth.metalTexture(), 0.9);
-				openAndSubmit(encoder, RenderPassDescriptor.builder(() -> "partial-after-deferred")
-					.withColorAttachment(color, Optional.empty())
-					.withDepthAttachment(depth, OptionalDouble.of(0.0))
-					.withRenderArea(new RenderPass.RenderArea(0, 0, 32, h))
-					.build());
+				openAndSubmit(encoder, colorDepth("partial-after-deferred", color, null, depth, 0.0f,
+					new RenderPass.RenderArea(0, 0, 32, h)));
 
 				float[] pixels = readDepth(encoder, gpu.context(), depth.metalTexture(), w, h);
 				for (int y = 0; y < h; y++) {
@@ -144,17 +129,11 @@ class RenderAreaClearGpuTest {
 			MetalTexture.View c0 = textureView(encoder, gpu.context(), GpuFormat.RGBA8_UNORM, w, h, 1, 0, "c0");
 			MetalTexture.View c1 = textureView(encoder, gpu.context(), GpuFormat.RGBA8_UNORM, w, h, 1, 0, "c1");
 			try {
-				openAndSubmit(encoder, RenderPassDescriptor.builder(() -> "seed")
-					.withColorAttachment(c0, Optional.of(new Vector4f(0, 1, 0, 1)))
-					.withColorAttachment(c1, Optional.of(new Vector4f(0, 0, 1, 1)))
-					.withRenderArea(new RenderPass.RenderArea(0, 0, w, h))
-					.build());
+				openAndSubmit(encoder, twoColors("seed", c0, new Vector4f(0, 1, 0, 1), c1, new Vector4f(0, 0, 1, 1),
+					new RenderPass.RenderArea(0, 0, w, h)));
 
-				openAndSubmit(encoder, RenderPassDescriptor.builder(() -> "partial-color")
-					.withColorAttachment(c0, Optional.of(new Vector4f(1, 0, 0, 1)))
-					.withColorAttachment(c1, Optional.empty())
-					.withRenderArea(new RenderPass.RenderArea(8, 12, 20, 16))
-					.build());
+				openAndSubmit(encoder, twoColors("partial-color", c0, new Vector4f(1, 0, 0, 1), c1, null,
+					new RenderPass.RenderArea(8, 12, 20, 16)));
 
 				byte[] p0 = readRgba8(encoder, gpu.context(), c0.metalTexture(), 0, w, h);
 				byte[] p1 = readRgba8(encoder, gpu.context(), c1.metalTexture(), 0, w, h);
@@ -188,15 +167,9 @@ class RenderAreaClearGpuTest {
 			MetalEncoder encoder = new MetalEncoder(gpu.context(), false);
 			MetalTexture.View depth = textureView(encoder, gpu.context(), GpuFormat.D32_FLOAT, w, h, 1, 0, "depth-empty");
 			try {
-				openAndSubmit(encoder, RenderPassDescriptor.builder(() -> "seed")
-					.withDepthAttachment(depth, OptionalDouble.of(0.6))
-					.withRenderArea(new RenderPass.RenderArea(0, 0, w, h))
-					.build());
+				openAndSubmit(encoder, depthOnly("seed", depth, 0.6f, new RenderPass.RenderArea(0, 0, w, h)));
 
-				openAndSubmit(encoder, RenderPassDescriptor.builder(() -> "empty-area")
-					.withDepthAttachment(depth, OptionalDouble.of(0.0))
-					.withRenderArea(new RenderPass.RenderArea(10, 10, 0, 16))
-					.build());
+				openAndSubmit(encoder, depthOnly("empty-area", depth, 0.0f, new RenderPass.RenderArea(10, 10, 0, 16)));
 
 				float[] pixels = readDepth(encoder, gpu.context(), depth.metalTexture(), w, h);
 				for (int i = 0; i < pixels.length; i++) {
@@ -222,10 +195,8 @@ class RenderAreaClearGpuTest {
 			try {
 				encoder.clearColorTexture(tex, new Vector4f(0, 1, 0, 1));
 				// Mip 1 is 32x32; clear only [8..23, 8..23] to red.
-				openAndSubmit(encoder, RenderPassDescriptor.builder(() -> "mip1-partial")
-					.withColorAttachment(mip1, Optional.of(new Vector4f(1, 0, 0, 1)))
-					.withRenderArea(new RenderPass.RenderArea(8, 8, 16, 16))
-					.build());
+				openAndSubmit(encoder, colorOnly("mip1-partial", mip1, new Vector4f(1, 0, 0, 1),
+					new RenderPass.RenderArea(8, 8, 16, 16)));
 
 				byte[] p0 = readRgba8(encoder, gpu.context(), tex, 0, w, h);
 				for (int i = 0; i < w * h; i++) {
@@ -281,21 +252,12 @@ class RenderAreaClearGpuTest {
 			try {
 				MetalHooks.encoderTrace = trace;
 				try {
-					openAndSubmit(encoder, RenderPassDescriptor.builder(() -> "seed")
-						.withColorAttachment(color, Optional.of(new Vector4f(0, 0, 0, 1)))
-						.withDepthAttachment(depth, OptionalDouble.of(0.75))
-						.withRenderArea(new RenderPass.RenderArea(0, 0, w, h))
-						.build());
-					openAndSubmit(encoder, RenderPassDescriptor.builder(() -> "cascade-0")
-						.withColorAttachment(color, Optional.empty())
-						.withDepthAttachment(depth, OptionalDouble.of(0.25))
-						.withRenderArea(new RenderPass.RenderArea(0, 0, 32, h))
-						.build());
-					openAndSubmit(encoder, RenderPassDescriptor.builder(() -> "cascade-1")
-						.withColorAttachment(color, Optional.empty())
-						.withDepthAttachment(depth, OptionalDouble.of(0.0))
-						.withRenderArea(new RenderPass.RenderArea(32, 0, 32, h))
-						.build());
+					openAndSubmit(encoder, colorDepth("seed", color, new Vector4f(0, 0, 0, 1), depth, 0.75f,
+						new RenderPass.RenderArea(0, 0, w, h)));
+					openAndSubmit(encoder, colorDepth("cascade-0", color, null, depth, 0.25f,
+						new RenderPass.RenderArea(0, 0, 32, h)));
+					openAndSubmit(encoder, colorDepth("cascade-1", color, null, depth, 0.0f,
+						new RenderPass.RenderArea(32, 0, 32, h)));
 				} finally {
 					MetalHooks.encoderTrace = null;
 				}
@@ -328,11 +290,8 @@ class RenderAreaClearGpuTest {
 			MetalTexture.View depth = textureView(encoder, gpu.context(), GpuFormat.D32_FLOAT, w, h, 1, 0, "lazy-depth");
 			try {
 				encoder.clearColorAndDepthTextures(color.metalTexture(), new Vector4f(0, 0, 1, 1), depth.metalTexture(), 0.9);
-				openAndSubmit(encoder, RenderPassDescriptor.builder(() -> "lazy-partial")
-					.withColorAttachment(color, Optional.of(new Vector4f(1, 0, 0, 1)))
-					.withDepthAttachment(depth, OptionalDouble.of(0.2))
-					.withRenderArea(new RenderPass.RenderArea(32, 0, 32, h))
-					.build());
+				openAndSubmit(encoder, colorDepth("lazy-partial", color, new Vector4f(1, 0, 0, 1), depth, 0.2f,
+					new RenderPass.RenderArea(32, 0, 32, h)));
 
 				byte[] rgba = readRgba8(encoder, gpu.context(), color.metalTexture(), 0, w, h);
 				float[] depths = readDepth(encoder, gpu.context(), depth.metalTexture(), w, h);
@@ -378,20 +337,14 @@ class RenderAreaClearGpuTest {
 			try {
 				MetalHooks.encoderTrace = trace;
 				try {
-					openAndSubmit(encoder, RenderPassDescriptor.builder(() -> "seed")
-						.withColorAttachment(color, Optional.of(new Vector4f(0, 1, 0, 1)))
-						.withRenderArea(new RenderPass.RenderArea(0, 0, w, h))
-						.build());
+					openAndSubmit(encoder, colorOnly("seed", color, new Vector4f(0, 1, 0, 1),
+						new RenderPass.RenderArea(0, 0, w, h)));
 
-					openAndSubmit(encoder, RenderPassDescriptor.builder(() -> "zero-height")
-						.withColorAttachment(color, Optional.of(new Vector4f(1, 0, 0, 1)))
-						.withRenderArea(new RenderPass.RenderArea(0, 0, 32, 0))
-						.build());
+					openAndSubmit(encoder, colorOnly("zero-height", color, new Vector4f(1, 0, 0, 1),
+						new RenderPass.RenderArea(0, 0, 32, 0)));
 
-					openAndSubmit(encoder, RenderPassDescriptor.builder(() -> "out-of-bounds")
-						.withColorAttachment(color, Optional.of(new Vector4f(1, 0, 0, 1)))
-						.withRenderArea(new RenderPass.RenderArea(100, 100, 16, 16))
-						.build());
+					openAndSubmit(encoder, colorOnly("out-of-bounds", color, new Vector4f(1, 0, 0, 1),
+						new RenderPass.RenderArea(100, 100, 16, 16)));
 				} finally {
 					MetalHooks.encoderTrace = null;
 				}
@@ -417,16 +370,10 @@ class RenderAreaClearGpuTest {
 			MetalEncoder encoder = new MetalEncoder(gpu.context(), false);
 			MetalTexture.View depth = textureView(encoder, gpu.context(), GpuFormat.D32_FLOAT, w, h, 1, 0, "depth-clamp");
 			try {
-				openAndSubmit(encoder, RenderPassDescriptor.builder(() -> "seed")
-					.withDepthAttachment(depth, OptionalDouble.of(0.8))
-					.withRenderArea(new RenderPass.RenderArea(0, 0, w, h))
-					.build());
+				openAndSubmit(encoder, depthOnly("seed", depth, 0.8f, new RenderPass.RenderArea(0, 0, w, h)));
 
 				// [-8, 32) clamps to [0, 32), leaving [32, 64) untouched at 0.8.
-				openAndSubmit(encoder, RenderPassDescriptor.builder(() -> "clamped-left")
-					.withDepthAttachment(depth, OptionalDouble.of(0.3))
-					.withRenderArea(new RenderPass.RenderArea(-8, 0, 40, h))
-					.build());
+				openAndSubmit(encoder, depthOnly("clamped-left", depth, 0.3f, new RenderPass.RenderArea(-8, 0, 40, h)));
 
 				float[] pixels = readDepth(encoder, gpu.context(), depth.metalTexture(), w, h);
 				for (int y = 0; y < h; y++) {
@@ -449,17 +396,11 @@ class RenderAreaClearGpuTest {
 			MetalTexture.View u32 = textureView(encoder, gpu.context(), GpuFormat.R32_UINT, w, h, 1, 0, "u32");
 			MetalTexture.View s32 = textureView(encoder, gpu.context(), GpuFormat.R32_SINT, w, h, 1, 0, "s32");
 			try {
-				openAndSubmit(encoder, RenderPassDescriptor.builder(() -> "seed-int")
-					.withColorAttachment(u32, Optional.of(new Vector4f(7, 0, 0, 0)))
-					.withColorAttachment(s32, Optional.of(new Vector4f(-5, 0, 0, 0)))
-					.withRenderArea(new RenderPass.RenderArea(0, 0, w, h))
-					.build());
+				openAndSubmit(encoder, twoColors("seed-int", u32, new Vector4f(7, 0, 0, 0), s32, new Vector4f(-5, 0, 0, 0),
+					new RenderPass.RenderArea(0, 0, w, h)));
 
-				openAndSubmit(encoder, RenderPassDescriptor.builder(() -> "partial-int")
-					.withColorAttachment(u32, Optional.of(new Vector4f(42, 0, 0, 0)))
-					.withColorAttachment(s32, Optional.of(new Vector4f(-13, 0, 0, 0)))
-					.withRenderArea(new RenderPass.RenderArea(32, 0, 32, h))
-					.build());
+				openAndSubmit(encoder, twoColors("partial-int", u32, new Vector4f(42, 0, 0, 0), s32, new Vector4f(-13, 0, 0, 0),
+					new RenderPass.RenderArea(32, 0, 32, h)));
 
 				int[] uPixels = readInts(encoder, gpu.context(), u32.metalTexture(), w, h);
 				int[] sPixels = readInts(encoder, gpu.context(), s32.metalTexture(), w, h);
@@ -480,6 +421,40 @@ class RenderAreaClearGpuTest {
 		int[] out = new int[w * h];
 		ByteBuffer.wrap(bytes).order(ByteOrder.LITTLE_ENDIAN).asIntBuffer().get(out);
 		return out;
+	}
+
+	private static RenderPassDescriptor colorDepth(String label, MetalTexture.View color, @Nullable Vector4f colorClear,
+			MetalTexture.View depth, float depthClear, RenderPass.RenderArea area) {
+		RenderPassDescriptor.Builder b = RenderPassDescriptor.builder(() -> label, RenderPassLayouts.COLOR_DEPTH);
+		if (colorClear != null) b.withAttachment(color, colorClear); else b.withAttachment(color);
+		b.withAttachment(depth, depthClear);
+		return b.build(area);
+	}
+
+	private static RenderPassDescriptor depthOnly(String label, MetalTexture.View depth, float depthClear,
+			RenderPass.RenderArea area) {
+		RenderPassDescriptor.Builder b = RenderPassDescriptor.builder(() -> label, RenderPassLayouts.DEPTH_ONLY);
+		b.withAttachment(depth, depthClear);
+		return b.build(area);
+	}
+
+	private static RenderPassDescriptor colorOnly(String label, MetalTexture.View color, @Nullable Vector4f colorClear,
+			RenderPass.RenderArea area) {
+		RenderPassDescriptor.Builder b = RenderPassDescriptor.builder(() -> label, RenderPassLayouts.COLOR_ONLY);
+		if (colorClear != null) b.withAttachment(color, colorClear); else b.withAttachment(color);
+		return b.build(area);
+	}
+
+	private static RenderPassDescriptor twoColors(String label, MetalTexture.View c0, @Nullable Vector4f clr0,
+			MetalTexture.View c1, @Nullable Vector4f clr1, RenderPass.RenderArea area) {
+		RenderPassLayout.Builder lb = RenderPassLayout.builder(label);
+		var a0 = lb.withAttachment(c0.texture().getFormat());
+		var a1 = lb.withAttachment(c1.texture().getFormat());
+		lb.withSubpass("main").withColorAttachment(a0).withColorAttachment(a1);
+		RenderPassDescriptor.Builder b = RenderPassDescriptor.builder(() -> label, lb.build());
+		if (clr0 != null) b.withAttachment(c0, clr0); else b.withAttachment(c0);
+		if (clr1 != null) b.withAttachment(c1, clr1); else b.withAttachment(c1);
+		return b.build(area);
 	}
 
 	private static void openAndSubmit(MetalEncoder encoder, RenderPassDescriptor descriptor) {

@@ -1,10 +1,10 @@
 // Quicksilver: original code (ADR 0006), Apache-2.0.
 package dev.mcms.shaders.runtime.gbuffers;
 
+import com.mojang.blaze3d.pipeline.RenderPipeline;
 import com.mojang.renderpearl.api.buffers.GpuBuffer;
 import com.mojang.renderpearl.api.buffers.GpuBufferSlice;
 import com.mojang.renderpearl.api.pipeline.BindGroupLayout;
-import com.mojang.renderpearl.api.pipeline.RenderPipeline;
 import dev.mcms.metal.MetalBridge;
 import dev.mcms.shaders.runtime.EngineSlots;
 import dev.mcms.shaders.runtime.Targets;
@@ -43,7 +43,7 @@ import org.jspecify.annotations.Nullable;
 public final class Horizon implements AutoCloseable {
 
 	/** The game pipeline the horizon draws through: POSITION vertices, TRIANGLE_FAN, the sky's depth state. */
-	public static final String PIPELINE = "minecraft:pipeline/sky";
+	public static final String PIPELINE = "minecraft:pipeline/sky_disc";
 
 	private static final String TRANSFORMS = "DynamicTransforms";
 	/**

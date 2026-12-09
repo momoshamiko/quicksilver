@@ -16,7 +16,7 @@ import net.minecraft.world.item.ItemStack;
 import org.spongepowered.asm.mixin.Mixin;
 import org.spongepowered.asm.mixin.injection.At;
 import org.spongepowered.asm.mixin.injection.Inject;
-import org.spongepowered.asm.mixin.injection.callback.CallbackInfo;
+import org.spongepowered.asm.mixin.injection.callback.CallbackInfoReturnable;
 
 /**
  * Names an armour trim while its layers are drawn ({@code EquipmentLayerRenderer.renderLayers(LayerType,
@@ -33,7 +33,7 @@ abstract class EngineSubmitEquipmentLayerRendererMixin {
 	private static final String RENDER_LAYERS = "renderLayers(Lnet/minecraft/client/resources/model/"
 		+ "EquipmentClientInfo$LayerType;Lnet/minecraft/resources/ResourceKey;Lnet/minecraft/client/model/Model;"
 		+ "Ljava/lang/Object;Lnet/minecraft/world/item/ItemStack;Lcom/mojang/blaze3d/vertex/PoseStack;"
-		+ "Lnet/minecraft/client/renderer/SubmitNodeCollector;ILnet/minecraft/resources/Identifier;II)V";
+		+ "Lnet/minecraft/client/renderer/SubmitNodeCollector;ILnet/minecraft/resources/Identifier;II)I";
 	private static final String SUBMIT_MODEL = "Lnet/minecraft/client/renderer/OrderedSubmitNodeCollector;"
 		+ "submitModel(Lnet/minecraft/client/model/Model;Ljava/lang/Object;Lcom/mojang/blaze3d/vertex/PoseStack;"
 		+ "Lnet/minecraft/client/renderer/rendertype/RenderType;IIILnet/minecraft/client/renderer/texture/UvMapping;I)V";
@@ -42,7 +42,7 @@ abstract class EngineSubmitEquipmentLayerRendererMixin {
 	@Inject(method = RENDER_LAYERS, at = @At(value = "INVOKE", target = SUBMIT_MODEL, ordinal = 1))
 	private void mcms$trimBeforePattern(EquipmentClientInfo.LayerType type, ResourceKey layers, Model model,
 			Object state, ItemStack stack, PoseStack poseStack, SubmitNodeCollector submitNodeCollector, int lightCoords,
-			Identifier playerTextureOverride, int outlineColor, int order, CallbackInfo ci) {
+			Identifier playerTextureOverride, int outlineColor, int order, CallbackInfoReturnable<Integer> cir) {
 		if (EntityCapture.active()) {
 			EntityCapture.trimBegin(stack);
 		}
@@ -50,7 +50,7 @@ abstract class EngineSubmitEquipmentLayerRendererMixin {
 
 	@Inject(method = RENDER_LAYERS, at = @At(value = "INVOKE", target = SUBMIT_MODEL, ordinal = 1,
 		shift = At.Shift.AFTER))
-	private void mcms$trimAfterPattern(CallbackInfo ci) {
+	private void mcms$trimAfterPattern(CallbackInfoReturnable<Integer> cir) {
 		if (EntityCapture.active()) {
 			EntityCapture.itemEnd();
 		}
@@ -60,7 +60,7 @@ abstract class EngineSubmitEquipmentLayerRendererMixin {
 	@Inject(method = RENDER_LAYERS, at = @At(value = "INVOKE", target = SUBMIT_MODEL, ordinal = 2))
 	private void mcms$trimBeforeGlint(EquipmentClientInfo.LayerType type, ResourceKey layers, Model model,
 			Object state, ItemStack stack, PoseStack poseStack, SubmitNodeCollector submitNodeCollector, int lightCoords,
-			Identifier playerTextureOverride, int outlineColor, int order, CallbackInfo ci) {
+			Identifier playerTextureOverride, int outlineColor, int order, CallbackInfoReturnable<Integer> cir) {
 		if (EntityCapture.active()) {
 			EntityCapture.trimBegin(stack);
 		}
@@ -68,7 +68,7 @@ abstract class EngineSubmitEquipmentLayerRendererMixin {
 
 	@Inject(method = RENDER_LAYERS, at = @At(value = "INVOKE", target = SUBMIT_MODEL, ordinal = 2,
 		shift = At.Shift.AFTER))
-	private void mcms$trimAfterGlint(CallbackInfo ci) {
+	private void mcms$trimAfterGlint(CallbackInfoReturnable<Integer> cir) {
 		if (EntityCapture.active()) {
 			EntityCapture.itemEnd();
 		}

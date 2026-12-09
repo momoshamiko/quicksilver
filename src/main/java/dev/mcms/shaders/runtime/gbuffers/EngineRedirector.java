@@ -2,8 +2,10 @@
 package dev.mcms.shaders.runtime.gbuffers;
 
 import com.mojang.renderpearl.api.commands.RenderPassDescriptor;
+import com.mojang.renderpearl.api.textures.GpuTextureView;
 import dev.mcms.metal.MetalBridge;
 import dev.mcms.metal.MetalHooks;
+import java.util.function.ToLongFunction;
 import org.jspecify.annotations.Nullable;
 
 /**
@@ -90,6 +92,7 @@ public final class EngineRedirector implements MetalHooks.PassRedirector {
 	private final PhaseColours colours;
 	private final @Nullable ShadowColours shadow;
 	private final GbufferDelegate delegate;
+	private final ToLongFunction<GpuTextureView> viewHandle;
 	/** Scratch for the shadow colours; the engine's array is used when it returns one. */
 	private final long[] shadowScratch = new long[PhaseLayout.MAX_ATTACHMENTS];
 	/** Per phase: the redirect with the engine's depth, and the redirect that keeps the pass's own depth (built once per array). */
@@ -112,6 +115,8 @@ public final class EngineRedirector implements MetalHooks.PassRedirector {
 	private final MetalHooks.Redirect[] distantRedirects = new MetalHooks.Redirect[GbufferPhase.values().length];
 	/** Whether the Distant Horizons terrain pass starting now is the transparent one (set at its render head: {@link #distantPass}). */
 	private boolean distantTransparent;
+	/** Whether the next "Solid"/"Main" pass draws the sky before solid terrain (MC 26.4 with improvedFog disabled). */
+	private boolean skyInMain;
 	private long mainColour;
 
 	/**
@@ -125,6 +130,11 @@ public final class EngineRedirector implements MetalHooks.PassRedirector {
 	 */
 	public EngineRedirector(PhaseColours colours, long depth, long distantDepth, int width, int height,
 			@Nullable ShadowColours shadow, GbufferDelegate delegate) {
+		this(colours, depth, distantDepth, width, height, shadow, delegate, MetalBridge::viewHandle);
+	}
+
+	EngineRedirector(PhaseColours colours, long depth, long distantDepth, int width, int height,
+			@Nullable ShadowColours shadow, GbufferDelegate delegate, ToLongFunction<GpuTextureView> viewHandle) {
 		this.colours = colours;
 		this.depth = depth;
 		this.distantDepth = distantDepth;
@@ -132,6 +142,7 @@ public final class EngineRedirector implements MetalHooks.PassRedirector {
 		this.height = height;
 		this.shadow = shadow;
 		this.delegate = delegate;
+		this.viewHandle = viewHandle;
 	}
 
 	@Override
@@ -190,10 +201,19 @@ public final class EngineRedirector implements MetalHooks.PassRedirector {
 		}
 		return switch (label) {
 			// The main target's depth becomes the engine's.
-			case "Sky", "Solid", "Main" -> {
+			case "Sky" -> {
 				this.delegate.reversedDepth(false);
 				this.delegate.applyCameraEffects(true);
 				yield redirectOf(phase, true);
+			}
+			case "Solid", "Main" -> {
+				boolean sky = this.skyInMain;
+				this.skyInMain = false;
+				GbufferPhase openPhase = sky && this.colours.colours(GbufferPhase.SKY, 0) != null
+					? GbufferPhase.SKY : phase;
+				this.delegate.reversedDepth(false);
+				this.delegate.applyCameraEffects(true);
+				yield redirectOf(openPhase, true);
 			}
 			// World-camera features that keep their own depth (cleared to 0.0, reversed convention; ADR 0008 render-size depth).
 			case "Always on top features" -> {
@@ -266,12 +286,27 @@ public final class EngineRedirector implements MetalHooks.PassRedirector {
 		};
 	}
 
+	/** Sets whether the next "Solid"/"Main" pass draws the sky before solid terrain (MC 26.4 classic fog path). */
+	public void skyInMain(boolean skyInMain) {
+		this.skyInMain = skyInMain;
+	}
+
 	private boolean drawsOnMainColour(RenderPassDescriptor descriptor) {
-		if (descriptor.colorAttachments().isEmpty()) {
+		var layout = descriptor.layout();
+		if (layout == null || layout.subpasses().isEmpty()) {
 			return false;
 		}
-		var attachment = descriptor.colorAttachments().get(0);
-		return attachment != null && MetalBridge.viewHandle(attachment.textureView()) == this.mainColour;
+		var colors = layout.subpass(0).colorAttachments();
+		if (colors.isEmpty()) {
+			return false;
+		}
+		int idx = colors.getByte(0) & 0xFF;
+		if (idx >= descriptor.attachments().size()) {
+			return false;
+		}
+		var attachment = descriptor.attachments().get(idx);
+		return attachment != null && attachment.textureView() != null
+			&& this.viewHandle.applyAsLong(attachment.textureView()) == this.mainColour;
 	}
 
 	/** The main target's colour view handle, read once at install (the passes are matched against it). */

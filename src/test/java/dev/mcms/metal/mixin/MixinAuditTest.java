@@ -142,82 +142,30 @@ final class MixinAuditTest {
 	void everyRegisteredMixinFollowsTheInjectorRules() throws IOException {
 		Classes classes = new Classes(MixinAuditTest.class.getClassLoader());
 		List<String> problems = new ArrayList<>();
+		int auditedSodium = 0;
 		for (String name : registered()) {
-			if (name.startsWith("DistantHorizons")
-					&& !McmsMetalMixinPlugin.mixinApplies(name, "0.9.3", "3.3.4", true, true, true)) {
+			// Distant Horizons has no MC 26.4 release yet (ADR 0013): McmsMetalMixinPlugin disables all DistantHorizons*
+			// mixins when DH is absent; re-enable DH mixin auditing once a 26.4 DH build ships.
+			if (name.startsWith("DistantHorizons")) {
 				continue;
+			}
+			// BufferArena leak workaround mixins are gated off on Sodium 0.9.4+ (SodiumAdapter.needsArenaLeakWorkaround).
+			if (name.startsWith("Sodium")
+					&& !McmsMetalMixinPlugin.mixinApplies(name, "0.9.4", null, true, false, true)) {
+				continue;
+			}
+			if (name.startsWith("Sodium")) {
+				auditedSodium++;
 			}
 			problems.addAll(auditMixin(classes, name));
 		}
+		assertTrue(auditedSodium >= 20, "expected at least 20 active Sodium mixins audited against 0.9.4+mc26.4, got " + auditedSodium);
 		assertNoProblems(problems);
 	}
 
-	@Test
-	void theSodiumMixinsFollowTheRulesAgainstSodium094() throws IOException {
-		auditSodiumPass("mcms.audit.sodium094", "0.9.4");
-	}
-
-	@Test
-	void theSodiumMixinsFollowTheRulesAgainstSodium094Beta3() throws IOException {
-		auditSodiumPass("mcms.audit.sodium094Beta3", "0.9.4-beta.3");
-	}
-
-	@Test
-	void theSodiumMixinsFollowTheRulesAgainstSodiumBeta5() throws IOException {
-		auditSodiumPass("mcms.audit.sodiumBeta5", "beta.5");
-	}
-
-	@Test
-	void theSodiumMixinsFollowTheRulesAgainstSodiumBeta1() throws IOException {
-		auditSodiumPass("mcms.audit.sodiumBeta1", "beta.1");
-	}
-
-	@Test
-	void distantHorizonsMixinsFollowTheRulesAgainstDh340() throws IOException {
-		String paths = System.getProperty("mcms.audit.dh340");
-		if (paths == null) {
-			throw new IllegalStateException("the DH 3.4.0 classpath comes from build.gradle: run the audit with Gradle");
-		}
-		try (URLClassLoader loader = new URLClassLoader(urls(paths), ClassLoader.getPlatformClassLoader())) {
-			Classes classes = new Classes(loader);
-			List<String> problems = new ArrayList<>();
-			Set<String> audited = new TreeSet<>();
-			for (String name : registered()) {
-				if (name.startsWith("DistantHorizons")
-						&& McmsMetalMixinPlugin.mixinApplies(name, "0.9.3", "3.4.0", true, true, true)) {
-					audited.add(name);
-					problems.addAll(auditMixin(classes, name));
-				}
-			}
-			assertTrue(audited.contains("DistantHorizonsRenderApiMixin"),
-				"DH 3.4.0 audit must cover DistantHorizonsRenderApiMixin");
-			assertTrue(audited.contains("DistantHorizons34TerrainRenderMixin"),
-				"DH 3.4.0 audit must cover DistantHorizons34TerrainRenderMixin");
-			assertTrue(!audited.contains("DistantHorizonsTerrainRenderMixin"),
-				"DH 3.3.4 terrain render mixin must not apply on DH 3.4.0");
-			assertTrue(audited.size() >= 7,
-				"DH 3.4.0 audit expected at least 7 DH mixins, audited: " + audited);
-			assertNoProblems(problems);
-		}
-	}
-
-	private void auditSodiumPass(String prop, String label) throws IOException {
-		// Each secondary pass has its own loader: the target Sodium jar, Minecraft and the mod's classes.
-		String paths = System.getProperty(prop);
-		if (paths == null) {
-			throw new IllegalStateException("the " + label + " classpath comes from build.gradle: run the audit with Gradle");
-		}
-		try (URLClassLoader loader = new URLClassLoader(urls(paths), ClassLoader.getPlatformClassLoader())) {
-			Classes classes = new Classes(loader);
-			List<String> problems = new ArrayList<>();
-			for (String name : registered()) {
-				if (name.startsWith("Sodium")) {
-					problems.addAll(auditMixin(classes, name));
-				}
-			}
-			assertNoProblems(problems);
-		}
-	}
+	// Secondary 26.3 Sodium release passes (0.9.3-beta.1, 0.9.3-beta.5, 0.9.3, 0.9.4-beta.3+mc26.3) and Distant Horizons
+	// 3.4.0-26.3 audit are dropped/deferred on MC 26.4 (ADR 0013): Sodium 0.9.4+mc26.4 (Q5eO2uNw) is the sole 26.4
+	// release and is audited directly on the primary test classpath above; DH has no 26.4 build yet.
 
 	@Test
 	void noInvokerCallsAMethodOurMixinsInjectInto() throws IOException {

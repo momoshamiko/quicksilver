@@ -7,7 +7,7 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import com.mojang.renderpearl.api.pipeline.BindGroupLayout.UniformDescription;
 import com.mojang.renderpearl.api.pipeline.UniformType;
-import com.mojang.renderpearl.api.vertex.VertexFormat;
+import com.mojang.blaze3d.vertex.VertexFormat;
 import dev.mcms.metal.MetalBridge;
 import dev.mcms.shaders.metal.HeadlessGpu;
 import dev.mcms.shaders.metal.ShaderNative;
@@ -175,7 +175,7 @@ class SodiumTerrainAtlasNamesGpuTest {
 				assertTrue(targets.create());
 				GbufferPlans plans = set.plans();
 				assertNotNull(plans, "the plans must build");
-				GbufferPlans.Plan plan = plans.planOf("sodium:pipeline/solid_terrain");
+				GbufferPlans.Plan plan = plans.planOf("sodium:pipeline/terrain_solid");
 				assertNotNull(plan, "Sodium's solid terrain pipeline must have a plan");
 				assertTrue(plan.variant(PassKind.GBUFFERS, GbufferPhase.OPAQUE) instanceof GbufferPlans.PackVariant,
 					"solid terrain must draw through the pack program");
@@ -203,7 +203,7 @@ class SodiumTerrainAtlasNamesGpuTest {
 				GbufferDelegate delegate = new GbufferDelegate(plans, new Sources(targets, normals, specular, frame));
 				delegate.begin(enc, true);
 				delegate.phase(GbufferPhase.OPAQUE);
-				int[] slots = delegate.select(enc, "sodium:pipeline/solid_terrain", null, null, sodiumUniforms);
+				int[] slots = delegate.select(enc, "sodium:pipeline/terrain_solid", null, null, sodiumUniforms);
 				assertNotNull(slots, "the terrain pipeline must not be dropped");
 				if (slots[0] >= 0) {
 					// The game's atlas, bound the way MetalRenderPass binds a game sampler (its texture and sampler slots).

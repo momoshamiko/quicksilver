@@ -18,6 +18,7 @@ import net.caffeinemc.mods.sodium.client.render.chunk.UniformBufferManager;
 import net.caffeinemc.mods.sodium.client.render.viewport.CameraTransform;
 import net.caffeinemc.mods.sodium.client.util.FogParameters;
 import net.minecraft.client.Minecraft;
+import net.minecraft.client.renderer.RenderPassLayouts;
 import net.minecraft.client.multiplayer.ClientLevel;
 import net.minecraft.client.renderer.state.level.CameraRenderState;
 import dev.mcms.metal.MetalBridge;
@@ -379,8 +380,8 @@ public final class ShadowPassOps implements ShadowFrame.Ops {
 	private RenderPass openRenderPass() {
 		RenderTarget main = Minecraft.getInstance().gameRenderer.mainRenderTarget();
 		CommandEncoder commands = RenderSystem.getDevice().createCommandEncoder();
-		RenderPass opened = commands.createRenderPass(() -> "Quicksilver: shadow", main.getColorTextureView(), Optional.empty(),
-			main.getDepthTextureView(), OptionalDouble.empty());
+		RenderPass opened = commands.createRenderPass(() -> "Quicksilver: shadow", RenderPassLayouts.COLOR_DEPTH,
+			main.getColorTextureView(), Optional.empty(), main.getDepthTextureView(), OptionalDouble.empty());
 		RenderSystem.bindDefaultUniforms(opened);  // the game's and the hand's passes bind these at their open too
 		return opened;
 	}

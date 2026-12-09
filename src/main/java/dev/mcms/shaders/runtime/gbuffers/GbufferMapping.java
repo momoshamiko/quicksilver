@@ -76,23 +76,23 @@ public final class GbufferMapping {
 	private static final Row BLOCK_TRANSLUCENT_ROW = new Row(concat("block_translucent", BLOCK), "BLOCK_ENTITIES");
 
 	private static final Map<String, Row> LOCATIONS = Map.ofEntries(
-		// Sky pass (engine-entity-draws.md section 5: the sky-pass membership note).
+		// Sky pass (engine-entity-draws.md section 5: the sky-pass membership note; MC 26.4 SkyElement names).
 		Map.entry("sky", new Row(of("skybasic", "basic"), "SKY")),
+		Map.entry("sky_disc", new Row(of("skybasic", "basic"), "SKY")),
 		Map.entry("stars", new Row(of("skybasic", "basic"), "STARS")),
 		Map.entry("sunrise_sunset", new Row(of("skybasic", "basic"), "SUNSET")),
 		// The sun and the moon share the celestial pipeline, so one stage serves both (documented choice: SUN).
 		Map.entry("celestial", new Row(of("skytextured", "textured", "basic"), "SUN")),
 		// The End panorama is a textured sky; CUSTOM_SKY is the closest documented stage [inference].
 		Map.entry("end_sky", new Row(of("skytextured", "textured", "basic"), "CUSTOM_SKY")),
-		// Terrain (the Iris solid and cutout names come before gbuffers_terrain, plan.md E4's Sodium bullet). Sodium's cutout
-		// pass reports the solid stage, as Iris 1.11.7 does (RIL-570, mcms-cutout: Iris draws it with gbuffers_terrain_cutout
-		// and renderStage TERRAIN_SOLID, results/2026-11-19-ril570-cutout); its shadow row is shadow_cutout (shadowRow).
+		// Terrain (MC 26.4 names terrain_solid / terrain_cutout / terrain_translucent; 26.3 aliases kept for pure tests).
+		Map.entry("terrain_solid", new Row(concat("terrain_solid", TERRAIN), "TERRAIN_SOLID")),
+		Map.entry("terrain_cutout", new Row(concat("terrain_cutout", TERRAIN), "TERRAIN_SOLID")),
+		Map.entry("terrain_translucent", new Row(concat("water", TERRAIN), "TERRAIN_TRANSLUCENT")),
 		Map.entry("solid_terrain", new Row(concat("terrain_solid", TERRAIN), "TERRAIN_SOLID")),
 		Map.entry("cutout_terrain", new Row(concat("terrain_cutout", TERRAIN), "TERRAIN_SOLID")),
 		Map.entry("translucent_terrain", new Row(concat("water", TERRAIN), "TERRAIN_TRANSLUCENT")),
 		// Entities and the model path (entities covers armor and items-in-world; engine-entity-draws.md section 5).
-		// Item entities and item frames are entities (Iris reference, gbuffers: "entities"; OptiFine's gbuffers_item
-		// is "not used"), so the item pipelines take the entities chains; the item glint takes the armor glint.
 		Map.entry("entity_solid", new Row(ENTITIES, "ENTITIES")),
 		Map.entry("entity_solid_offset_forward", new Row(ENTITIES, "ENTITIES")),
 		Map.entry("entity_cutout", new Row(ENTITIES, "ENTITIES")),
@@ -104,13 +104,20 @@ public final class GbufferMapping {
 		Map.entry("entity_translucent", new Row(concat("entities_translucent", ENTITIES), "ENTITIES")),
 		Map.entry("entity_translucent_cull", new Row(concat("entities_translucent", ENTITIES), "ENTITIES")),
 		Map.entry("entity_translucent_emissive", new Row(concat("entities_translucent", ENTITIES), "ENTITIES")),
+		Map.entry("entity_wolf_armor_cracks", new Row(concat("entities_translucent", ENTITIES), "ENTITIES")),
+		Map.entry("entity_armor_cutout_no_cull", new Row(ENTITIES, "ENTITIES")),
+		Map.entry("entity_armor_decal_cutout_no_cull", new Row(ENTITIES, "ENTITIES")),
 		Map.entry("armor_cutout_no_cull", new Row(ENTITIES, "ENTITIES")),
 		Map.entry("armor_decal_cutout_no_cull", new Row(ENTITIES, "ENTITIES")),
 		Map.entry("armor_translucent", new Row(concat("entities_translucent", ENTITIES), "ENTITIES")),
 		Map.entry("item_cutout", new Row(ENTITIES, "ENTITIES")),
 		Map.entry("item_translucent", new Row(concat("entities_translucent", ENTITIES), "ENTITIES")),
 		// Block entities and the block-model geometry (a banner's pattern layers are block-entity geometry).
+		Map.entry("entity_banner_pattern", new Row(BLOCK, "BLOCK_ENTITIES")),
 		Map.entry("banner_pattern", new Row(BLOCK, "BLOCK_ENTITIES")),
+		Map.entry("block_solid", new Row(BLOCK, "BLOCK_ENTITIES")),
+		Map.entry("block_cutout", new Row(BLOCK, "BLOCK_ENTITIES")),
+		Map.entry("block_translucent", new Row(concat("block_translucent", BLOCK), "BLOCK_ENTITIES")),
 		Map.entry("solid_block", new Row(BLOCK, "BLOCK_ENTITIES")),
 		Map.entry("cutout_block", new Row(BLOCK, "BLOCK_ENTITIES")),
 		Map.entry("translucent_block", new Row(concat("block_translucent", BLOCK), "BLOCK_ENTITIES")),
@@ -120,6 +127,8 @@ public final class GbufferMapping {
 		Map.entry("beacon_beam_translucent", new Row(of("beaconbeam", "textured", "basic"), "BLOCK_ENTITIES")),
 		// Lines (the outline formats; gbuffers_line falls back to basic).
 		Map.entry("lines", new Row(of("line", "basic"), "OUTLINE")),
+		Map.entry("lines_solid", new Row(of("line", "basic"), "OUTLINE")),
+		Map.entry("lines_solid_with_depth_bias", new Row(of("line", "basic"), "OUTLINE")),
 		Map.entry("lines_translucent", new Row(of("line", "basic"), "OUTLINE")),
 		Map.entry("lines_translucent_no_depth_write", new Row(of("line", "basic"), "OUTLINE")),
 		Map.entry("lines_depth_bias", new Row(of("line", "basic"), "OUTLINE")),
@@ -132,31 +141,49 @@ public final class GbufferMapping {
 		Map.entry("crumbling", new Row(concat("damagedblock", TERRAIN), "DESTROY")),
 		// Text (name tags, world text): entities covers nametags (engine-pack-format.md section 2).
 		Map.entry("text", new Row(ENTITIES, "ENTITIES")),
+		Map.entry("text_world", new Row(ENTITIES, "ENTITIES")),
 		Map.entry("text_see_through", new Row(ENTITIES, "ENTITIES")),
+		Map.entry("text_world_see_through", new Row(ENTITIES, "ENTITIES")),
 		Map.entry("text_grayscale", new Row(ENTITIES, "ENTITIES")),
+		Map.entry("text_world_grayscale", new Row(ENTITIES, "ENTITIES")),
 		Map.entry("text_polygon_offset", new Row(ENTITIES, "ENTITIES")),
+		Map.entry("text_world_polygon_offset", new Row(ENTITIES, "ENTITIES")),
 		Map.entry("text_grayscale_see_through", new Row(ENTITIES, "ENTITIES")),
+		Map.entry("text_world_grayscale_see_through", new Row(ENTITIES, "ENTITIES")),
 		Map.entry("text_grayscale_polygon_offset", new Row(ENTITIES, "ENTITIES")),
+		Map.entry("text_world_grayscale_polygon_offset", new Row(ENTITIES, "ENTITIES")),
 		// Leash and glint (leash is gbuffers_basic's geometry; the glint foil maps to armor_glint).
 		Map.entry("leash", new Row(of("basic"), "ENTITIES")),
 		Map.entry("glint", new Row(of("armor_glint", "textured", "basic"), "ENTITIES")),
 		Map.entry("glint_special", new Row(of("armor_glint", "textured", "basic"), "ENTITIES")),
 		Map.entry("entity_solid_glint", new Row(of("armor_glint", "textured", "basic"), "ENTITIES")),
+		Map.entry("entity_armor_cutout_no_cull_glint", new Row(of("armor_glint", "textured", "basic"), "ENTITIES")),
 		Map.entry("armor_cutout_no_cull_glint", new Row(of("armor_glint", "textured", "basic"), "ENTITIES")),
+		Map.entry("item_cutout_glint", new Row(of("armor_glint", "textured", "basic"), "ENTITIES")),
+		Map.entry("item_cutout_glint_special", new Row(of("armor_glint", "textured", "basic"), "ENTITIES")),
 		Map.entry("item_translucent_glint", new Row(of("armor_glint", "textured", "basic"), "ENTITIES")),
+		Map.entry("item_translucent_glint_special", new Row(of("armor_glint", "textured", "basic"), "ENTITIES")),
 		// Particles, weather, clouds, world border, lightning.
+		Map.entry("particles_opaque", new Row(concat("particles", TEXTURED_LIT), "PARTICLES")),
+		Map.entry("particles_translucent", new Row(of("particles_translucent", "particles", "textured_lit", "textured",
+			"basic"), "PARTICLES")),
+		Map.entry("particles_weather", new Row(concat("weather", TEXTURED_LIT), "RAIN_SNOW")),
 		Map.entry("opaque_particle", new Row(concat("particles", TEXTURED_LIT), "PARTICLES")),
 		Map.entry("translucent_particle", new Row(of("particles_translucent", "particles", "textured_lit", "textured",
 			"basic"), "PARTICLES")),
 		Map.entry("weather", new Row(concat("weather", TEXTURED_LIT), "RAIN_SNOW")),
 		Map.entry("clouds", new Row(of("clouds", "textured", "basic"), "CLOUDS")),
+		Map.entry("clouds_flat", new Row(of("clouds", "textured", "basic"), "CLOUDS")),
 		Map.entry("flat_clouds", new Row(of("clouds", "textured", "basic"), "CLOUDS")),
 		// The OIT transmittance variant (OitPipelineSet builds it as pipeline/oit_transmittance_flat_clouds): the same
 		// clouds geometry, so the same chain.
 		Map.entry("oit_transmittance_flat_clouds", new Row(of("clouds", "textured", "basic"), "CLOUDS")),
 		Map.entry("world_border", new Row(of("textured", "basic"), "WORLD_BORDER")),
+		Map.entry("additive_visual_effect_quads", new Row(concat("lightning", ENTITIES), "ENTITIES")),
+		Map.entry("additive_visual_effect_triangles", new Row(concat("lightning", ENTITIES), "ENTITIES")),
 		Map.entry("lightning", new Row(concat("lightning", ENTITIES), "ENTITIES")),
 		Map.entry("dragon_rays", new Row(concat("lightning", ENTITIES), "ENTITIES")),
+		Map.entry("entity_eyes", new Row(of("spidereyes", "textured", "basic"), "ENTITIES")),
 		Map.entry("eyes", new Row(of("spidereyes", "textured", "basic"), "ENTITIES")));
 
 	private static final Row HAND = new Row(concat("hand", TEXTURED_LIT), "HAND_SOLID");
@@ -268,7 +295,7 @@ public final class GbufferMapping {
 			return Optional.empty();
 		}
 		// Sodium's cutout terrain shares the solid stage, so its location picks its shadow program.
-		if (location.equals("cutout_terrain")) {
+		if (location.equals("cutout_terrain") || location.equals("terrain_cutout")) {
 			return Optional.of(SHADOW_CUTOUT_ROW);
 		}
 		return switch (world.renderStage()) {
@@ -290,42 +317,62 @@ public final class GbufferMapping {
 	 * The spider and enderman eyes ({@code eyes}) are emissive overlays. None of them casts.
 	 */
 	private static boolean shadowOverlay(String location) {
-		return location.equals("entity_shadow") || location.equals("eyes") || location.contains("glint");
+		return location.equals("entity_shadow") || location.equals("eyes") || location.equals("entity_eyes")
+			|| location.contains("glint");
 	}
 
 	/** The phases each location draws in (engine-entity-draws.md section 5's pass/phase column). */
 	private static final Map<String, GbufferPhase[]> PHASES = Map.ofEntries(
-		Map.entry("sky", sky()), Map.entry("stars", sky()), Map.entry("sunrise_sunset", sky()),
+		Map.entry("sky", sky()), Map.entry("sky_disc", sky()),
+		Map.entry("stars", sky()), Map.entry("sunrise_sunset", sky()),
 		Map.entry("celestial", sky()), Map.entry("end_sky", sky()),
 		Map.entry("opaque_terrain", distant()), Map.entry("transparent_terrain", translucent()),
+		Map.entry("terrain_solid", opaque()), Map.entry("terrain_cutout", opaque()),
 		Map.entry("solid_terrain", opaque()), Map.entry("cutout_terrain", opaque()),
 		Map.entry("entity_solid", opaque()), Map.entry("entity_solid_offset_forward", opaque()),
 		Map.entry("entity_cutout", opaque()), Map.entry("entity_cutout_cull", opaque()),
 		Map.entry("entity_cutout_no_cull", opaque()), Map.entry("entity_cutout_z_offset", opaque()),
-		Map.entry("entity_cutout_dissolve", opaque()), Map.entry("solid_block", opaque()),
-		Map.entry("cutout_block", opaque()), Map.entry("end_portal", opaque()), Map.entry("end_gateway", opaque()),
+		Map.entry("entity_cutout_dissolve", opaque()),
+		Map.entry("block_solid", opaque()), Map.entry("block_cutout", opaque()),
+		Map.entry("solid_block", opaque()), Map.entry("cutout_block", opaque()),
+		Map.entry("end_portal", opaque()), Map.entry("end_gateway", opaque()),
 		Map.entry("beacon_beam_opaque", opaque()), Map.entry("leash", opaque()), Map.entry("glint", opaque()),
-		Map.entry("glint_special", opaque()), Map.entry("opaque_particle", opaque()),
-		Map.entry("banner_pattern", opaque()), Map.entry("armor_cutout_no_cull", opaque()),
-		Map.entry("armor_decal_cutout_no_cull", opaque()), Map.entry("armor_cutout_no_cull_glint", opaque()),
+		Map.entry("glint_special", opaque()),
+		Map.entry("particles_opaque", opaque()), Map.entry("opaque_particle", opaque()),
+		Map.entry("entity_banner_pattern", opaque()), Map.entry("banner_pattern", opaque()),
+		Map.entry("entity_armor_cutout_no_cull", opaque()), Map.entry("entity_armor_decal_cutout_no_cull", opaque()),
+		Map.entry("entity_armor_cutout_no_cull_glint", opaque()),
+		Map.entry("armor_cutout_no_cull", opaque()), Map.entry("armor_decal_cutout_no_cull", opaque()),
+		Map.entry("armor_cutout_no_cull_glint", opaque()),
 		Map.entry("entity_solid_glint", opaque()),
-		Map.entry("translucent_terrain", translucent()), Map.entry("entity_translucent", translucent()),
-		Map.entry("entity_translucent_emissive", translucent()), Map.entry("entity_shadow", translucent()),
-		Map.entry("translucent_block", translucent()), Map.entry("beacon_beam_translucent", translucent()),
+		Map.entry("item_cutout_glint", opaque()), Map.entry("item_cutout_glint_special", opaque()),
+		Map.entry("terrain_translucent", translucent()), Map.entry("translucent_terrain", translucent()),
+		Map.entry("entity_translucent", translucent()), Map.entry("entity_translucent_emissive", translucent()),
+		Map.entry("entity_wolf_armor_cracks", translucent()), Map.entry("entity_shadow", translucent()),
+		Map.entry("block_translucent", translucent()), Map.entry("translucent_block", translucent()),
+		Map.entry("beacon_beam_translucent", translucent()),
 		Map.entry("lines_translucent", translucent()), Map.entry("lines_translucent_no_depth_write", translucent()),
-		Map.entry("lines_depth_bias", translucent()), Map.entry("secondary_block_outline", translucent()),
-		Map.entry("text_see_through", translucent()), Map.entry("translucent_particle", translucent()),
-		Map.entry("weather", translucent()), Map.entry("clouds", translucent()), Map.entry("flat_clouds", translucent()),
+		Map.entry("lines_depth_bias", translucent()), Map.entry("lines_solid_with_depth_bias", translucent()),
+		Map.entry("secondary_block_outline", translucent()),
+		Map.entry("text_see_through", translucent()), Map.entry("text_world_see_through", translucent()),
+		Map.entry("particles_translucent", translucent()), Map.entry("translucent_particle", translucent()),
+		Map.entry("particles_weather", translucent()), Map.entry("weather", translucent()),
+		Map.entry("clouds", translucent()), Map.entry("clouds_flat", translucent()), Map.entry("flat_clouds", translucent()),
 		Map.entry("oit_transmittance_flat_clouds", translucent()),
-		Map.entry("world_border", translucent()), Map.entry("lightning", translucent()),
-		Map.entry("dragon_rays", translucent()),
+		Map.entry("world_border", translucent()),
+		Map.entry("additive_visual_effect_quads", translucent()), Map.entry("additive_visual_effect_triangles", translucent()),
+		Map.entry("lightning", translucent()), Map.entry("dragon_rays", translucent()),
 		Map.entry("armor_translucent", translucent()), Map.entry("entity_translucent_cull", translucent()),
 		Map.entry("item_translucent", translucent()), Map.entry("item_translucent_glint", translucent()),
-		Map.entry("text_grayscale_see_through", translucent()),
+		Map.entry("item_translucent_glint_special", translucent()),
+		Map.entry("text_grayscale_see_through", translucent()), Map.entry("text_world_grayscale_see_through", translucent()),
 		// The alpha-255 routes draw solid; the same pipelines serve the translucent phases (outline, text, destroy).
-		Map.entry("lines", both()), Map.entry("crumbling", both()), Map.entry("text", both()),
-		Map.entry("text_grayscale", both()), Map.entry("text_polygon_offset", both()),
-		Map.entry("eyes", both()), Map.entry("text_grayscale_polygon_offset", both()));
+		Map.entry("lines", both()), Map.entry("lines_solid", both()), Map.entry("crumbling", both()),
+		Map.entry("text", both()), Map.entry("text_world", both()),
+		Map.entry("text_grayscale", both()), Map.entry("text_world_grayscale", both()),
+		Map.entry("text_polygon_offset", both()), Map.entry("text_world_polygon_offset", both()),
+		Map.entry("eyes", both()), Map.entry("entity_eyes", both()),
+		Map.entry("text_grayscale_polygon_offset", both()), Map.entry("text_world_grayscale_polygon_offset", both()));
 
 	private static GbufferPhase[] sky() {
 		return new GbufferPhase[] {GbufferPhase.SKY};
@@ -390,7 +437,25 @@ public final class GbufferMapping {
 	 */
 	public static String locationOf(String path) {
 		String location = path.startsWith("pipeline/") ? path.substring("pipeline/".length()) : path;
-		return location.endsWith("_multidraw") ? location.substring(0, location.length() - "_multidraw".length()) : location;
+		// MC 26.4 RenderPipelines.finishDynamicPipeline prepends "_" even when a caller passes a leading-"_" suffix
+		// (beacon_beam__opaque, beacon_beam__translucent, additive_visual_effect__quads, additive_visual_effect__triangles).
+		if (location.contains("__")) {
+			location = location.replace("__", "_");
+		}
+		if (location.endsWith("_multi_draw")) {
+			location = location.substring(0, location.length() - "_multi_draw".length());
+		} else if (location.endsWith("_multidraw")) {
+			location = location.substring(0, location.length() - "_multidraw".length());
+		}
+		if (location.startsWith("terrain_")) {
+			if (location.endsWith("_with_clouds")) {
+				location = location.substring(0, location.length() - "_with_clouds".length());
+			}
+			if (location.endsWith("_improved_fog")) {
+				location = location.substring(0, location.length() - "_improved_fog".length());
+			}
+		}
+		return location;
 	}
 
 	/** Every location the table names (the unit test checks the documented programs are reachable). */

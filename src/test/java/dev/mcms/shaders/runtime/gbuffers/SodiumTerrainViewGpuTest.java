@@ -7,7 +7,7 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import com.mojang.renderpearl.api.pipeline.BindGroupLayout.UniformDescription;
 import com.mojang.renderpearl.api.pipeline.UniformType;
-import com.mojang.renderpearl.api.vertex.VertexFormat;
+import com.mojang.blaze3d.vertex.VertexFormat;
 import dev.mcms.metal.MetalBridge;
 import dev.mcms.shaders.metal.HeadlessGpu;
 import dev.mcms.shaders.metal.ShaderNative;
@@ -180,7 +180,7 @@ class SodiumTerrainViewGpuTest {
 				delegate.constantBytes(TerrainUniforms.GLOBALS_SLOT, mirror);
 				delegate.begin(enc, true);
 				delegate.phase(GbufferPhase.OPAQUE);
-				int[] slots = delegate.select(enc, "sodium:pipeline/solid_terrain", null, null, sodiumUniforms);
+				int[] slots = delegate.select(enc, "sodium:pipeline/terrain_solid", null, null, sodiumUniforms);
 				assertNotNull(slots, "the terrain pipeline must not be dropped");
 				long atlas = whiteTexture(ctx, owned);
 				long sampler = MetalBridge.samplerNew(ctx, 0, 0, 0, 0, 0, 1, 0.25f);
@@ -316,11 +316,8 @@ class SodiumTerrainViewGpuTest {
 	}
 
 	/** The game's own pipeline list the engine maps at install (Engine.gamePipelines's sources). */
-	private static List<com.mojang.renderpearl.api.pipeline.RenderPipeline> gamePipelines() {
-		List<com.mojang.renderpearl.api.pipeline.RenderPipeline> all = new ArrayList<>(
-			net.minecraft.client.renderer.RenderPipelines.requiredPipelines());
-		all.addAll(net.minecraft.client.renderer.RenderPipelines.optionalPipelines());
-		return all;
+	private static List<com.mojang.blaze3d.pipeline.RenderPipeline> gamePipelines() {
+		return GbufferFixtures.gamePipelines();
 	}
 
 	/**

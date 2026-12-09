@@ -539,7 +539,7 @@ final class GbufferCameraEffectsGpuTest {
 			try {
 				// 1. Open "Solid" pass through the real backend encoder + EngineRedirector.
 				RenderPassDescriptor solidDesc = BackendPassHarness.passDescriptor(encoder, ctx, "Solid", W, H);
-				redirector.mainColour(MetalBridge.viewHandle(solidDesc.colorAttachments().get(0).textureView()));
+				redirector.mainColour(MetalBridge.viewHandle(solidDesc.attachments().get(0).textureView()));
 				encoder.createRenderPass(solidDesc);
 				assertTrue(delegate.applyCameraEffects(), "Solid pass opens with applyCameraEffects=true");
 				assertFalse(delegate.reversedDepth(), "Solid pass opens with reversedDepth=false");

@@ -457,9 +457,11 @@ class PhaseGroupSplitGpuTest {
 	/** A game-pipeline variant drawing with a copy whose states are {@code withDepth} and {@code withoutDepth}. */
 	private static GbufferPlans.GameVariant gameCopy(long withDepth, long withoutDepth, GbufferPlans.DepthBinding depth,
 			int primitive) {
-		GbufferPlans.CopyRef copy = new GbufferPlans.CopyRef(null);
-		copy.compiled = BackendPassHarness.pipelineWithStates(GAME_G, GAME_UNIFORMS, withDepth, withoutDepth,
+		GbufferPlans.CopyRef copy = new GbufferPlans.CopyRef(null, null, null, null);
+		Object states = BackendPassHarness.pipelineWithStates(GAME_G, GAME_UNIFORMS, withDepth, withoutDepth,
 			GAME_VERTEX_SAMPLERS, GAME_FRAGMENT_SAMPLERS);
+		copy.compiled = states;
+		copy.compiledNoDepth = states;
 		return new GbufferPlans.Game(copy, depth, depth, false, false, primitive);
 	}
 

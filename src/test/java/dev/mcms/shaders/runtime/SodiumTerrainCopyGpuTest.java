@@ -51,7 +51,7 @@ class SodiumTerrainCopyGpuTest {
 				GbufferPlans plans = GbufferPlans.build(gpu.context(), model, dimension, CustomUniforms.of(model),
 					dimension.union().colorFormats(), Engine.gamePipelines(), recording)) {
 			assertFalse(copies.isEmpty(), "the plans copy game pipelines for the groups of several targets (the premise)");
-			for (String path : List.of("solid_terrain", "cutout_terrain", "translucent_terrain")) {
+			for (String path : List.of("terrain_solid", "terrain_cutout", "terrain_translucent")) {
 				assertNotNull(plans.planOf("sodium:pipeline/" + path), "the plans hold Sodium's " + path + " (the premise)");
 			}
 			List<String> sodium = copies.stream().filter(location -> location.startsWith("sodium:")).toList();

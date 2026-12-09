@@ -34,12 +34,12 @@ public final class MetalBackend implements GpuBackend {
 	}
 
 	@Override
-	public GpuDevice createDevice(GpuDebugOptions debugOptions) throws BackendCreationException {
+	public GpuDevice createDevice(String appName, int appVersion, GpuDebugOptions debugOptions) throws BackendCreationException {
 		MetalDevice device;
 		try {
 			device = new MetalDevice();
 		} catch (LinkageError | RuntimeException e) {
-			// RIL-497: Minecraft tries its next backend only after a BackendCreationException (Minecraft.<init>). Anything else, such
+			// Minecraft tries its next backend only after a BackendCreationException (Minecraft.<init>). Anything else, such
 			// as libmcmsmetal.dylib failing to load (an ExceptionInInitializerError from Native), would end the start. The fallback
 			// backend must not see a current Metal device (the settings page and MetalBridge read it).
 			MetalDevice.current = null;
@@ -48,6 +48,6 @@ public final class MetalBackend implements GpuBackend {
 			unavailable.initCause(e);
 			throw unavailable;
 		}
-		return new FrontendGpuDevice(device);
+		return new FrontendGpuDevice(device, debugOptions);
 	}
 }

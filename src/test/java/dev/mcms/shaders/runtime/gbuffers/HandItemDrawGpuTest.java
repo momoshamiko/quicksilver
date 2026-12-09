@@ -9,11 +9,11 @@ import com.mojang.renderpearl.api.pipeline.BindGroupLayout.UniformDescription;
 import com.mojang.renderpearl.api.pipeline.CompareOp;
 import com.mojang.renderpearl.api.pipeline.DepthStencilState;
 import com.mojang.renderpearl.api.pipeline.PrimitiveTopology;
-import com.mojang.renderpearl.api.pipeline.RenderPipeline;
+import com.mojang.blaze3d.pipeline.RenderPipeline;
 import com.mojang.renderpearl.api.buffers.GpuBuffer;
 import com.mojang.renderpearl.api.buffers.GpuBufferSlice;
-import com.mojang.renderpearl.api.vertex.VertexFormat;
-import com.mojang.renderpearl.api.vertex.VertexFormatElement;
+import com.mojang.blaze3d.vertex.VertexFormat;
+import com.mojang.blaze3d.vertex.VertexFormatElement;
 import dev.mcms.metal.MetalBridge;
 import dev.mcms.shaders.metal.HeadlessGpu;
 import dev.mcms.shaders.metal.ShaderNative;
@@ -33,6 +33,8 @@ import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.ArrayList;
 import java.util.Arrays;
+import net.minecraft.client.renderer.pipeline.RenderPipelines;
+import net.minecraft.client.renderer.pipeline.variant.ItemRenderPipelineVariant;
 import java.util.List;
 import java.util.Map;
 import java.util.Properties;
@@ -123,25 +125,25 @@ class HandItemDrawGpuTest {
 	@Test
 	void handPlainItemCutoutDrawsThroughGbuffersHand() {
 		drawScene(PassKind.HAND, "minecraft:pipeline/item_cutout", "gbuffers_hand",
-			() -> net.minecraft.client.renderer.RenderPipelines.ITEM_CUTOUT.getVertexFormatBinding(0));
+			() -> RenderPipelines.item(new RenderPipelines.ItemParameters(ItemRenderPipelineVariant.CUTOUT, null)).getVertexFormatBinding(0));
 	}
 
 	/** The armor stand's sword: the same plain item format through the entity chain (the GBUFFERS item draws). */
 	@Test
 	void gbuffersPlainItemCutoutDrawsThroughGbuffersEntities() {
 		drawScene(PassKind.GBUFFERS, "minecraft:pipeline/item_cutout", "gbuffers_entities",
-			() -> net.minecraft.client.renderer.RenderPipelines.ITEM_CUTOUT.getVertexFormatBinding(0));
+			() -> RenderPipelines.item(new RenderPipelines.ItemParameters(ItemRenderPipelineVariant.CUTOUT, null)).getVertexFormatBinding(0));
 	}
 
 	/**
-	 * The glint-special item pipeline shares the plain one's location and carries the 44-byte UV3 format: its plan
-	 * (its own stride key) must decode its vertices and draw too.
+	 * The glint-special item pipeline carries the 44-byte UV3 format ({@code ENTITY_GLINT_SPECIAL}, MC 26.4 location
+	 * {@code minecraft:pipeline/item_cutout_glint_special}): its plan must decode its vertices and draw too.
 	 */
 	@Test
 	void glintSpecialItemCutoutDrawsThroughItsOwnPlan() {
-		drawScene(PassKind.GBUFFERS, "minecraft:pipeline/item_cutout", "gbuffers_entities", () -> {
+		drawScene(PassKind.GBUFFERS, "minecraft:pipeline/item_cutout_glint_special", "gbuffers_armor_glint", () -> {
 			for (RenderPipeline candidate : gamePipelines()) {
-				if (candidate.getLocation().toString().equals("minecraft:pipeline/item_cutout")
+				if (candidate.getLocation().toString().equals("minecraft:pipeline/item_cutout_glint_special")
 					&& candidate.getVertexFormatBinding(0) != null
 					&& candidate.getVertexFormatBinding(0).getVertexSize() == 44) {
 					return candidate.getVertexFormatBinding(0);
@@ -254,7 +256,11 @@ class HandItemDrawGpuTest {
 				byte[] classesOut = gpu.readTexture(targets.write(4), 0, 0, W, H, 1, 1);
 				byte[] depthOut = gpu.readTexture(targets.depth(0), 0, 0, W, H, 1, 4);
 				ByteBuffer depths = ByteBuffer.wrap(depthOut).order(ByteOrder.LITTLE_ENDIAN);
-				int cls = passKind == PassKind.HAND ? 14 : 8;
+				int cls = switch (program) {
+					case "gbuffers_hand" -> 14;
+					case "gbuffers_armor_glint" -> 11;
+					default -> 8;
+				};
 
 				int drawn = 0;
 				int clockwiseDrawn = 0;
@@ -310,21 +316,7 @@ class HandItemDrawGpuTest {
 	 * hold one pipeline per location, so the {@code RenderPipelines} statics join them — the plain 36-byte
 	 * {@code ITEM_CUTOUT} the hand draws with is otherwise missing (the glint-special displaced it). */
 	private static List<RenderPipeline> gamePipelines() {
-		List<RenderPipeline> all = new ArrayList<>(net.minecraft.client.renderer.RenderPipelines.requiredPipelines());
-		all.addAll(net.minecraft.client.renderer.RenderPipelines.optionalPipelines());
-		try {
-			for (java.lang.reflect.Field field : net.minecraft.client.renderer.RenderPipelines.class.getFields()) {
-				if (RenderPipeline.class.isAssignableFrom(field.getType())) {
-					RenderPipeline pipeline = (RenderPipeline) field.get(null);
-					if (pipeline != null && !all.contains(pipeline)) {
-						all.add(pipeline);
-					}
-				}
-			}
-		} catch (IllegalAccessException unreadable) {
-			// the registry list alone
-		}
-		return all;
+		return GbufferFixtures.gamePipelines();
 	}
 
 	private static List<UniformDescription> uniforms(String pipeline) {

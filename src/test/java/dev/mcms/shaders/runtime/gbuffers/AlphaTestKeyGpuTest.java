@@ -6,7 +6,7 @@ import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import com.mojang.blaze3d.systems.RenderSystem;
-import com.mojang.renderpearl.api.pipeline.RenderPipeline;
+import com.mojang.blaze3d.pipeline.RenderPipeline;
 import dev.mcms.metal.BackendPassHarness;
 import dev.mcms.shaders.metal.HeadlessGpu;
 import dev.mcms.shaders.pack.DimensionPrograms;
@@ -167,17 +167,19 @@ class AlphaTestKeyGpuTest {
 	void sodiumsSolidTerrainHasNoTestAndTheGamesOwnKeepsIt(@TempDir Path dir) throws Exception {
 		device();
 		RenderPipeline sodiumSolid = sodiumSolidTerrain();
-		RenderPipeline gameSolid = GbufferFixtures.gamePipeline("minecraft:pipeline/solid_terrain");
+		// MC 26.4 vanilla minecraft:pipeline/terrain_solid pulls baked faces from a texel buffer with no vertex format,
+		// so block_solid is the game's own uncut non-planned-terrain pipeline with a vertex format.
+		RenderPipeline gameSolid = GbufferFixtures.gamePipeline("minecraft:pipeline/block_solid");
 		assertFalse(GbufferPlans.gameCuts(sodiumSolid), "Sodium's solid terrain names no cut");
 		assertTrue(GbufferPlans.plannedTerrain(sodiumSolid), "Sodium's solid terrain is planned terrain");
-		assertFalse(GbufferPlans.gameCuts(gameSolid), "the game's own solid terrain names no cut");
-		assertFalse(GbufferPlans.plannedTerrain(gameSolid), "the game's own solid terrain is no planned terrain");
+		assertFalse(GbufferPlans.gameCuts(gameSolid), "the game's own solid block names no cut");
+		assertFalse(GbufferPlans.plannedTerrain(gameSolid), "the game's own solid block is no planned terrain");
 		// The two pipelines differ in their vertex format besides the fact, so two states is what any rule gives them;
 		// the facts above are what this test guards.
 		assertEquals(TerrainVertexType.STRIDE, sodiumSolid.getVertexFormatBinding(0).getVertexSize(),
 			"Sodium's terrain pipelines bind the extended terrain format");
 		assertTrue(gameSolid.getVertexFormatBinding(0).getVertexSize() != TerrainVertexType.STRIDE,
-			"the game's own solid terrain binds its own format");
+			"the game's own solid block binds its own format");
 
 		registerTerrainFormat();
 		try (HeadlessGpu gpu = new HeadlessGpu()) {
@@ -185,10 +187,10 @@ class AlphaTestKeyGpuTest {
 			List<RenderPipeline> both = List.of(sodiumSolid, gameSolid);
 			GbufferPlans plans = plans(gpu, dir.resolve("solid"), programs(COMPAT_FRAGMENT), both);
 			PackVariant sodium = variant(plans, sodiumSolid.getLocation().toString(), GbufferPhase.OPAQUE);
-			PackVariant game = variant(plans, "minecraft:pipeline/solid_terrain", GbufferPhase.OPAQUE);
+			PackVariant game = variant(plans, "minecraft:pipeline/block_solid", GbufferPhase.OPAQUE);
 			assertTrue(!sodium.alphaTest(), "Sodium's solid terrain: no directive, no cut, planned terrain — no test");
 			assertEquals(0f, sodium.alphaTestRef(), "its per-draw reference stays 0");
-			assertTrue(game.alphaTest(), "the game's own solid terrain keeps the test: it is no planned terrain");
+			assertTrue(game.alphaTest(), "the game's own solid block keeps the test: it is no planned terrain");
 			assertEquals(0f, game.alphaTestRef(), "its per-draw reference stays 0, where nothing names a cut");
 			assertTrue(sodium.pipeline(true) != game.pipeline(true),
 				"the two pipelines differ in format and fact, so they keep two states");
@@ -213,14 +215,14 @@ class AlphaTestKeyGpuTest {
 	/**
 	 * The shadow pass, in code: the light's chunk terrain draws through Sodium's terrain pipelines
 	 * ({@code ShadowTerrain.drawSolid} calls Sodium's {@code ChunkRenderer.render} with
-	 * {@code DefaultTerrainRenderPasses.SOLID}), so {@code shadow_solid} sees {@code sodium:pipeline/solid_terrain} and
+	 * {@code DefaultTerrainRenderPasses.SOLID}), so {@code shadow_solid} sees {@code sodium:pipeline/terrain_solid} and
 	 * gets no test there; {@code shadow_entities} on the game's own uncut entity pipeline keeps it.
 	 */
 	@Test
 	void theShadowProgramsFollowTheirPipelinesFact(@TempDir Path dir) throws Exception {
 		device();
 		RenderPipeline sodiumSolid = sodiumSolidTerrain();
-		RenderPipeline gameSolid = GbufferFixtures.gamePipeline("minecraft:pipeline/solid_terrain");
+		RenderPipeline gameSolid = GbufferFixtures.gamePipeline("minecraft:pipeline/block_solid");
 		RenderPipeline entitySolid = GbufferFixtures.gamePipeline(ENTITY_SOLID);
 		assertFalse(GbufferPlans.gameCuts(sodiumSolid), "Sodium's solid terrain names no cut");
 		assertTrue(GbufferPlans.plannedTerrain(sodiumSolid), "Sodium's solid terrain is planned terrain");
@@ -234,15 +236,15 @@ class AlphaTestKeyGpuTest {
 			GbufferPlans plans = plans(gpu, dir.resolve("shadow"), withShadow(programs(COMPAT_FRAGMENT)), pipelines);
 			PackVariant shadowSolidSodium = variant(plans, sodiumSolid.getLocation().toString(), GbufferPhase.OPAQUE,
 				PassKind.SHADOW);
-			PackVariant shadowSolidGame = variant(plans, "minecraft:pipeline/solid_terrain", GbufferPhase.OPAQUE,
+			PackVariant shadowSolidGame = variant(plans, "minecraft:pipeline/block_solid", GbufferPhase.OPAQUE,
 				PassKind.SHADOW);
 			PackVariant shadowEntities = variant(plans, ENTITY_SOLID, GbufferPhase.OPAQUE, PassKind.SHADOW);
 			assertEquals("shadow_solid", shadowSolidSodium.program(), "Sodium's solid terrain draws shadow_solid");
 			assertTrue(!shadowSolidSodium.alphaTest(), "shadow_solid on Sodium's solid terrain has no test");
 			assertEquals(0f, shadowSolidSodium.alphaTestRef(), "its per-draw reference stays 0");
-			assertEquals("shadow_solid", shadowSolidGame.program(), "the game's solid terrain draws shadow_solid too");
+			assertEquals("shadow_block", shadowSolidGame.program(), "the game's solid block draws shadow_block");
 			assertTrue(shadowSolidGame.alphaTest(),
-				"shadow_solid on the game's own solid terrain keeps the test: it is no planned terrain");
+				"shadow_block on the game's own solid block keeps the test: it is no planned terrain");
 			assertEquals("shadow_entities", shadowEntities.program(), "the entity pipeline draws shadow_entities");
 			assertTrue(shadowEntities.alphaTest(), "shadow_entities on a pipeline without a cut keeps the test");
 			assertEquals(0f, shadowEntities.alphaTestRef(), "its per-draw reference stays 0, where nothing names a cut");
@@ -319,9 +321,9 @@ class AlphaTestKeyGpuTest {
 		List<RenderPipeline> sodium = GbufferPlans.sodiumTerrainPipelines(GbufferFixtures.gamePipelines(),
 			TerrainVertexType.INSTANCE.getVertexFormat());
 		RenderPipeline solid = sodium.stream()
-			.filter(p -> p.getLocation().toString().equals("sodium:pipeline/solid_terrain")).findFirst().orElseThrow();
+			.filter(p -> p.getLocation().toString().equals("sodium:pipeline/terrain_solid")).findFirst().orElseThrow();
 		RenderPipeline cutout = sodium.stream()
-			.filter(p -> p.getLocation().toString().equals("sodium:pipeline/cutout_terrain")).findFirst().orElseThrow();
+			.filter(p -> p.getLocation().toString().equals("sodium:pipeline/terrain_cutout")).findFirst().orElseThrow();
 		assertTrue(solid.getVertexFormatBinding(0) == cutout.getVertexFormatBinding(0), "one vertex format");
 
 		try (HeadlessGpu gpu = new HeadlessGpu()) {
@@ -360,9 +362,9 @@ class AlphaTestKeyGpuTest {
 		List<RenderPipeline> sodium = GbufferPlans.sodiumTerrainPipelines(GbufferFixtures.gamePipelines(),
 			TerrainVertexType.INSTANCE.getVertexFormat());
 		RenderPipeline solid = sodium.stream()
-			.filter(p -> p.getLocation().toString().equals("sodium:pipeline/solid_terrain")).findFirst().orElseThrow();
+			.filter(p -> p.getLocation().toString().equals("sodium:pipeline/terrain_solid")).findFirst().orElseThrow();
 		RenderPipeline cutout = sodium.stream()
-			.filter(p -> p.getLocation().toString().equals("sodium:pipeline/cutout_terrain")).findFirst().orElseThrow();
+			.filter(p -> p.getLocation().toString().equals("sodium:pipeline/terrain_cutout")).findFirst().orElseThrow();
 		assertFalse(GbufferPlans.gameCuts(solid), "Sodium's solid terrain names no cut");
 		assertEquals(0.5f, GbufferPlans.gameCut(cutout), "Sodium's cutout terrain carries ALPHA_CUTOUT 0.5");
 		assertTrue(solid.getVertexFormatBinding(0) == cutout.getVertexFormatBinding(0), "one vertex format");
@@ -428,9 +430,9 @@ class AlphaTestKeyGpuTest {
 		List<RenderPipeline> sodium = GbufferPlans.sodiumTerrainPipelines(GbufferFixtures.gamePipelines(),
 			TerrainVertexType.INSTANCE.getVertexFormat());
 		RenderPipeline solid = sodium.stream()
-			.filter(p -> p.getLocation().toString().equals("sodium:pipeline/solid_terrain")).findFirst().orElseThrow();
+			.filter(p -> p.getLocation().toString().equals("sodium:pipeline/terrain_solid")).findFirst().orElseThrow();
 		RenderPipeline cutout = sodium.stream()
-			.filter(p -> p.getLocation().toString().equals("sodium:pipeline/cutout_terrain")).findFirst().orElseThrow();
+			.filter(p -> p.getLocation().toString().equals("sodium:pipeline/terrain_cutout")).findFirst().orElseThrow();
 		assertFalse(GbufferPlans.gameCuts(solid), "Sodium's solid terrain names no cut");
 		assertEquals(0.5f, GbufferPlans.gameCut(cutout), "Sodium's cutout terrain carries ALPHA_CUTOUT 0.5");
 		assertTrue(solid.getVertexFormatBinding(0) == cutout.getVertexFormatBinding(0), "one vertex format");
@@ -503,9 +505,9 @@ class AlphaTestKeyGpuTest {
 		List<RenderPipeline> sodium = GbufferPlans.sodiumTerrainPipelines(GbufferFixtures.gamePipelines(),
 			TerrainVertexType.INSTANCE.getVertexFormat());
 		RenderPipeline solid = sodium.stream()
-			.filter(p -> p.getLocation().toString().equals("sodium:pipeline/solid_terrain")).findFirst().orElseThrow();
+			.filter(p -> p.getLocation().toString().equals("sodium:pipeline/terrain_solid")).findFirst().orElseThrow();
 		RenderPipeline cutout = sodium.stream()
-			.filter(p -> p.getLocation().toString().equals("sodium:pipeline/cutout_terrain")).findFirst().orElseThrow();
+			.filter(p -> p.getLocation().toString().equals("sodium:pipeline/terrain_cutout")).findFirst().orElseThrow();
 		assertFalse(GbufferPlans.gameCuts(solid), "Sodium's solid terrain names no cut");
 		assertEquals(0.5f, GbufferPlans.gameCut(cutout), "Sodium's cutout terrain carries ALPHA_CUTOUT 0.5");
 		assertEquals(solid.getPrimitiveTopology(), cutout.getPrimitiveTopology(), "same topology");
@@ -527,11 +529,11 @@ class AlphaTestKeyGpuTest {
 		}
 	}
 
-	/** Sodium's solid terrain pipeline, as the build makes it for the game's own ({@code sodium:pipeline/solid_terrain}). */
+	/** Sodium's solid terrain pipeline, as the build makes it for the game's own ({@code sodium:pipeline/terrain_solid}). */
 	private static RenderPipeline sodiumSolidTerrain() {
 		return GbufferPlans.sodiumTerrainPipelines(GbufferFixtures.gamePipelines(),
 			TerrainVertexType.INSTANCE.getVertexFormat()).stream()
-			.filter(p -> p.getLocation().toString().equals("sodium:pipeline/solid_terrain")).findFirst().orElseThrow();
+			.filter(p -> p.getLocation().toString().equals("sodium:pipeline/terrain_solid")).findFirst().orElseThrow();
 	}
 
 	/** The pack's two programs: the gbuffers one the entity rows resolve, and the last fallback of every gbuffers chain. */

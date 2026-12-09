@@ -1,7 +1,7 @@
 // Quicksilver: original code (ADR 0006), Apache-2.0.
 package dev.mcms.shaders.runtime;
 
-import com.mojang.renderpearl.api.pipeline.RenderPipeline;
+import com.mojang.blaze3d.pipeline.RenderPipeline;
 import dev.mcms.shaders.runtime.gbuffers.GbufferPhase;
 import dev.mcms.shaders.runtime.gbuffers.GbufferPlans;
 import dev.mcms.glsl.Translator;

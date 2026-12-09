@@ -4,7 +4,7 @@ package dev.mcms.shaders.runtime;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
-import com.mojang.renderpearl.api.pipeline.RenderPipeline;
+import com.mojang.blaze3d.pipeline.RenderPipeline;
 import dev.mcms.shaders.metal.HeadlessGpu;
 import dev.mcms.shaders.runtime.gbuffers.GbufferMapping;
 import dev.mcms.shaders.runtime.gbuffers.GbufferPhase;
@@ -106,15 +106,16 @@ class BlockEntityRoutingGpuTest {
 			GbufferPlans plans = plans(gpu);
 			StringBuilder failures = new StringBuilder();
 
-			// Rule 1 needs the real blend facts; the game's pipelines carry them (RenderPipelines javap, 2026-11-14).
+			// Rule 1 needs the real blend facts; the game's pipelines carry them (MC 26.4 dynamic RenderPipelines).
 			assertTrue(blends(pipeline("minecraft:pipeline/entity_shadow")), "entity_shadow must blend (TRANSLUCENT)");
-			assertTrue(blends(pipeline("minecraft:pipeline/text")), "text must blend (TRANSLUCENT)");
+			assertTrue(blends(pipeline("minecraft:pipeline/text_world")), "text_world must blend (TRANSLUCENT)");
 			assertTrue(!blends(pipeline("minecraft:pipeline/entity_cutout")), "entity_cutout must not blend (DEFAULT)");
-			assertTrue(!blends(pipeline("minecraft:pipeline/text_grayscale_see_through")),
-				"text_grayscale_see_through must not blend (DEFAULT)");
+			assertTrue(!blends(pipeline("minecraft:pipeline/entity_solid")), "entity_solid must not blend (DEFAULT)");
+			assertTrue(blends(pipeline("minecraft:pipeline/text_world_grayscale_see_through")),
+				"MC 26.4 text_world_grayscale_see_through blends (TRANSLUCENT)");
 
 			// Rule 1: the blending entity pipelines draw through gbuffers_entities_translucent (the entity domain).
-			for (String location : new String[] {"entity_shadow", "text", "text_see_through"}) {
+			for (String location : new String[] {"entity_shadow", "text_world", "text_world_see_through"}) {
 				assertProgram(plans, "minecraft:pipeline/" + location, GbufferPhase.TRANSLUCENT, GbufferMapping.Domain.ENTITY,
 					"gbuffers_entities_translucent", failures);
 			}
@@ -125,17 +126,17 @@ class BlockEntityRoutingGpuTest {
 			// Rule 2: the block-entity domain routes the entity pipelines' geometry through the block programs.
 			// (entity_cutout_no_cull has no pipeline the game lists — GameLocationCoverageTest's list — so it is not
 			// checked here; GbufferMappingTest covers its rows.)
-			for (String location : new String[] {"entity_cutout", "entity_solid", "item_cutout", "text"}) {
+			for (String location : new String[] {"entity_cutout", "entity_solid", "item_cutout", "text_world"}) {
 				assertProgram(plans, "minecraft:pipeline/" + location, GbufferPhase.OPAQUE,
 					GbufferMapping.Domain.BLOCK_ENTITY, "gbuffers_block", failures);
 			}
 			// The banner's pattern layers blend, so they take gbuffers_block_translucent there.
-			assertProgram(plans, "minecraft:pipeline/banner_pattern", GbufferPhase.OPAQUE,
+			assertProgram(plans, "minecraft:pipeline/entity_banner_pattern", GbufferPhase.OPAQUE,
 				GbufferMapping.Domain.BLOCK_ENTITY, "gbuffers_block_translucent", failures);
-			assertProgram(plans, "minecraft:pipeline/translucent_block", GbufferPhase.TRANSLUCENT,
+			assertProgram(plans, "minecraft:pipeline/block_translucent", GbufferPhase.TRANSLUCENT,
 				GbufferMapping.Domain.BLOCK_ENTITY, "gbuffers_block_translucent", failures);
 			// The beacon beams keep their documented program in both domains.
-			assertProgram(plans, "minecraft:pipeline/beacon_beam_opaque", GbufferPhase.OPAQUE,
+			assertProgram(plans, "minecraft:pipeline/beacon_beam__opaque", GbufferPhase.OPAQUE,
 				GbufferMapping.Domain.BLOCK_ENTITY, "gbuffers_beaconbeam", failures);
 			assertTrue(failures.isEmpty(), failures.toString());
 		}
@@ -151,6 +152,11 @@ class BlockEntityRoutingGpuTest {
 				String location = GbufferMapping.locationOf(game.getLocation().getPath());
 				if (GbufferMapping.table().get(location) == null) {
 					continue;  // no documented row: a game variant by design (GameLocationCoverageTest lists them)
+				}
+				if ("minecraft".equals(game.getLocation().getNamespace()) && location.startsWith("terrain_")) {
+					// MC 26.4 vanilla terrain pulls baked faces from a texel buffer (no vertex format); Quicksilver draws
+					// live terrain through Sodium's sodium:pipeline/terrain_* pipelines instead.
+					continue;
 				}
 				GbufferPlans.Plan plan = plans.planOf(game.getLocation().toString());
 				if (plan == null) {

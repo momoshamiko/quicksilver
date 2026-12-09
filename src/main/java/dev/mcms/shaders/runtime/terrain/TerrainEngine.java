@@ -1,7 +1,7 @@
 // Quicksilver: original code (ADR 0006), Apache-2.0.
 package dev.mcms.shaders.runtime.terrain;
 
-import com.mojang.renderpearl.api.vertex.VertexFormat;
+import com.mojang.blaze3d.vertex.VertexFormat;
 import dev.mcms.shaders.runtime.Engine;
 import dev.mcms.shaders.runtime.distant.DistantHorizonsRuntime;
 import dev.mcms.shaders.runtime.gbuffers.GbufferDelegate;

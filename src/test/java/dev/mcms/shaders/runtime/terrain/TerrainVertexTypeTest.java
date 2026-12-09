@@ -4,8 +4,8 @@ package dev.mcms.shaders.runtime.terrain;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 
 import com.mojang.renderpearl.api.GpuFormat;
-import com.mojang.renderpearl.api.vertex.VertexFormat;
-import com.mojang.renderpearl.api.vertex.VertexFormatElement;
+import com.mojang.blaze3d.vertex.VertexFormat;
+import com.mojang.blaze3d.vertex.VertexFormatElement;
 import org.junit.jupiter.api.Test;
 
 /**

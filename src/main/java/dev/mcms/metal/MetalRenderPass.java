@@ -13,6 +13,7 @@ package dev.mcms.metal;
 import com.mojang.renderpearl.api.buffers.GpuBuffer;
 import com.mojang.renderpearl.api.buffers.GpuBufferSlice;
 import com.mojang.renderpearl.api.commands.GpuQueryPool;
+import com.mojang.renderpearl.api.commands.RenderPassDescriptor;
 import com.mojang.renderpearl.api.pipeline.BindGroupLayout;
 import com.mojang.renderpearl.api.pipeline.IndexType;
 import com.mojang.renderpearl.backend.api.BackendRenderPipeline;
@@ -52,19 +53,26 @@ final class MetalRenderPass implements RenderPassBackend {
 	/** The frontend's index buffer, restored after a split of the pass. */
 	private long indexHandle;
 	private int indexInt;
-	/** What the frontend set in the encoder besides uniforms, to put back after the pass is split (lazy clears). */
+	/** What the frontend set in the encoder besides uniforms, to put back after the pass is split (lazy clears) or nextSubpass(). */
 	private final int[] scissor = new int[4];
+	private final int[] viewport = new int[4];
+	private boolean hasCustomViewport;
 	private final @Nullable GpuBufferSlice[] vertexBuffers = new GpuBufferSlice[4];
 	private byte @Nullable [] pushedConstants;
 
-	private final boolean hasDepth;
+	private boolean hasDepth;
 	/** Shaderpack runtime: draws this pass's pipelines with its own (see MetalHooks); null on the backend's own path. */
 	private final @Nullable PassDelegate delegate;
+	/** Render pass descriptor and per-attachment first-use flags for multi-subpass transitions (null on redirected passes). */
+	private final @Nullable RenderPassDescriptor descriptor;
+	private final boolean @Nullable [] attachmentUsed;
+	private int subpassIndex;
 	/**
-	 * The depth attachment and the size of the open encoder: a split records the ones it opened on (MetalEncoder.splitTo),
-	 * so a later group switch reopens on them. Depth 0 for a pass without one.
+	 * The depth/stencil attachments and the size of the open encoder: a split records the ones it opened on (MetalEncoder.splitTo),
+	 * so a later group switch reopens on them. Depth/stencil 0 for a pass without one.
 	 */
 	long depth;
+	long stencil;
 	int targetWidth, targetHeight;
 	/** With a delegate: the current pipeline's uniform slots (index -> slot, -1 unbound); null drops its draws. */
 	private int @Nullable [] slots;
@@ -77,12 +85,14 @@ final class MetalRenderPass implements RenderPassBackend {
 	private final float scissorScaleX, scissorScaleY;
 
 	MetalRenderPass(MetalEncoder encoder, boolean hasDepth, int x, int y, int width, int height, @Nullable PassDelegate delegate,
-			long depth, int targetWidth, int targetHeight, float scissorScaleX, float scissorScaleY) {
+			long depth, long stencil, int targetWidth, int targetHeight, float scissorScaleX, float scissorScaleY,
+			@Nullable RenderPassDescriptor descriptor, boolean @Nullable [] attachmentUsed) {
 		this.encoder = encoder;
 		this.enc = encoder.enc;
 		this.hasDepth = hasDepth;
 		this.delegate = delegate;
 		this.depth = depth;
+		this.stencil = stencil;
 		this.targetWidth = targetWidth;
 		this.targetHeight = targetHeight;
 		this.areaX = x;
@@ -91,6 +101,8 @@ final class MetalRenderPass implements RenderPassBackend {
 		this.areaHeight = height;
 		this.scissorScaleX = scissorScaleX;
 		this.scissorScaleY = scissorScaleY;
+		this.descriptor = descriptor;
+		this.attachmentUsed = attachmentUsed;
 		this.scissorRaw(x, y, width, height);
 	}
 
@@ -103,6 +115,30 @@ final class MetalRenderPass implements RenderPassBackend {
 	static int scaleHigh(int v, float s, int max) {
 		int scaled = s == 1f ? v : (int) Math.ceil(v * (double) s);
 		return Math.max(0, Math.min(max, scaled));
+	}
+
+	@Override
+	public void nextSubpass() {
+		if (this.descriptor == null || this.attachmentUsed == null
+				|| this.subpassIndex + 1 >= this.descriptor.layout().subpasses().size()) {
+			throw new IllegalStateException("No next subpass in render pass");
+		}
+		this.subpassIndex++;
+		this.encoder.advanceSubpass(this, this.descriptor, this.subpassIndex, this.attachmentUsed);
+	}
+
+	/** Called by {@link MetalEncoder#advanceSubpass} after opening the next subpass's Metal render encoder. */
+	void onNextSubpass(boolean hasDepth, long depth, long stencil, int width, int height) {
+		this.pipeline = null;
+		this.slots = null;
+		this.hasDepth = hasDepth;
+		this.depth = depth;
+		this.stencil = stencil;
+		this.targetWidth = width;
+		this.targetHeight = height;
+		Arrays.fill(this.pending, null);
+		this.dirtyUpTo = 0;
+		this.restoreAfterSplit(false);
 	}
 
 	@Override
@@ -119,15 +155,16 @@ final class MetalRenderPass implements RenderPassBackend {
 		if (this.delegate != null) {
 			this.pipeline = p;
 			this.slots = this.delegate.setPipeline(this.enc, p, p.uniforms);
-			Arrays.fill(this.pending, 0, p.uniforms.size(), null);
+			Arrays.fill(this.pending, 0, p.bindingSlots, null);
 			Arrays.fill(this.bound, null);
-			this.dirtyUpTo = p.uniforms.size();
+			this.dirtyUpTo = p.bindingSlots;
 			return;
 		}
 		if (this.encoder.tracing()) this.encoder.trace("  pipeline", p.name, "after draws:", this.draws, "triangles:", this.indices / 3);
 		MetalPipeline previous = this.pipeline;
 		this.pipeline = p;
-		Native.pipeline(this.enc, this.hasDepth ? p.withDepth : p.withoutDepth, p.depthState, p.cull ? 1 : 0, p.wireframe ? 1 : 0, p.depthBiasConstant, p.depthBiasSlope, p.primitive);
+		Native.pipeline(this.enc, p.pso(this.hasDepth), p.depthState, p.cull ? 1 : 0, p.wireframe ? 1 : 0, p.depthBiasConstant, p.depthBiasSlope, p.primitive);
+		if (p.hasStencil) Native.stencilRef(this.enc, p.stencilFrontRef, p.stencilBackRef);
 		// A texture keeps its slot across pipelines, but its sampler's slot is the pipeline's own (MetalPipeline.samplerSlots): where the
 		// new pipeline puts a uniform's sampler elsewhere, the same value must bind again, at the new slot.
 		if (previous != null && previous != p) {
@@ -137,8 +174,8 @@ final class MetalRenderPass implements RenderPassBackend {
 				}
 			}
 		}
-		Arrays.fill(this.pending, 0, p.uniforms.size(), null);
-		this.dirtyUpTo = p.uniforms.size();
+		Arrays.fill(this.pending, 0, p.bindingSlots, null);
+		this.dirtyUpTo = p.bindingSlots;
 	}
 
 	private static int slot(int[] slots, int index) {
@@ -162,6 +199,9 @@ final class MetalRenderPass implements RenderPassBackend {
 			}
 		}
 		Native.scissor(this.enc, this.scissor[0], this.scissor[1], this.scissor[2], this.scissor[3]);
+		if (this.hasCustomViewport) {
+			Native.viewport(this.enc, this.viewport[0], this.viewport[1], this.viewport[2], this.viewport[3]);
+		}
 		for (int slot = 0; slot < this.vertexBuffers.length; slot++) {
 			GpuBufferSlice vb = this.vertexBuffers[slot];
 			if (vb != null) Native.vertexBuffer(this.enc, MetalConst.VERTEX_BUFFER_BASE + slot, this.encoder.use(vb.buffer()).handle, vb.offset());
@@ -192,7 +232,8 @@ final class MetalRenderPass implements RenderPassBackend {
 			this.slots = this.delegate.setPipeline(this.enc, p, p.uniforms);
 			return;
 		}
-		Native.pipeline(this.enc, this.hasDepth ? p.withDepth : p.withoutDepth, p.depthState, p.cull ? 1 : 0, p.wireframe ? 1 : 0, p.depthBiasConstant, p.depthBiasSlope, p.primitive);
+		Native.pipeline(this.enc, p.pso(this.hasDepth), p.depthState, p.cull ? 1 : 0, p.wireframe ? 1 : 0, p.depthBiasConstant, p.depthBiasSlope, p.primitive);
+		if (p.hasStencil) Native.stencilRef(this.enc, p.stencilFrontRef, p.stencilBackRef);
 	}
 
 	/** Called by the encoder when the frontend ends the pass. */
@@ -246,6 +287,31 @@ final class MetalRenderPass implements RenderPassBackend {
 			this.pushedConstants = null;
 		}
 		if (this.delegate != null) this.delegate.pushConstants(value);
+	}
+
+	@Override
+	public void setViewport(int x, int y, int width, int height) {
+		int vx, vy, vw, vh;
+		if (this.scissorScaleX == 1f && this.scissorScaleY == 1f) {
+			vx = x;
+			vy = y;
+			vw = width;
+			vh = height;
+		} else {
+			int x0 = scaleLow(x, this.scissorScaleX), y0 = scaleLow(y, this.scissorScaleY);
+			int x1 = scaleHigh(x + width, this.scissorScaleX, this.targetWidth);
+			int y1 = scaleHigh(y + height, this.scissorScaleY, this.targetHeight);
+			vx = Math.min(x0, x1);
+			vy = Math.min(y0, y1);
+			vw = Math.max(0, x1 - x0);
+			vh = Math.max(0, y1 - y0);
+		}
+		this.viewport[0] = vx;
+		this.viewport[1] = vy;
+		this.viewport[2] = vw;
+		this.viewport[3] = vh;
+		this.hasCustomViewport = true;
+		Native.viewport(this.enc, vx, vy, vw, vh);
 	}
 
 	@Override
@@ -310,28 +376,33 @@ final class MetalRenderPass implements RenderPassBackend {
 			for (int i = 0; i < this.dirtyUpTo; i++) {
 				if (this.pending[i] instanceof TextureViewAndSampler ts && ts.view() instanceof MetalTexture.View v && v.metalTexture().hasPendingClear()) {
 					this.encoder.flushClearInPass(v.metalTexture());
+				} else if (this.pending[i] instanceof MetalTexture.View v && v.metalTexture().hasPendingClear()) {
+					this.encoder.flushClearInPass(v.metalTexture());
 				}
 			}
 		}
-		List<BindGroupLayout.UniformDescription> uniforms = Objects.requireNonNull(this.pipeline).uniforms;
-		for (int i = 0; i < this.dirtyUpTo && i < uniforms.size(); i++) {
-			Object value = this.pending[i];
-			if (value == null) throw new IllegalStateException("Missing uniform " + uniforms.get(i).name());
-			if (value.equals(this.bound[i])) continue;
-			this.bound[i] = value;
-			this.bindUniform(uniforms.get(i), i, value);
+		MetalPipeline p = Objects.requireNonNull(this.pipeline);
+		List<BindGroupLayout.UniformDescription> uniforms = p.uniforms;
+		for (int k = 0; k < uniforms.size(); k++) {
+			int binding = p.uniformBindings[k];
+			if (binding >= this.dirtyUpTo) continue;
+			Object value = this.pending[binding];
+			if (value == null) throw new IllegalStateException("Missing uniform " + uniforms.get(k).name());
+			if (value.equals(this.bound[binding])) continue;
+			this.bound[binding] = value;
+			this.bindUniform(uniforms.get(k), k, binding, value);
 		}
 		this.dirtyUpTo = 0;
 	}
 
-	private void bindUniform(BindGroupLayout.UniformDescription uniform, int index, Object value) {
+	private void bindUniform(BindGroupLayout.UniformDescription uniform, int listIndex, int binding, Object value) {
 		// 2026-11-14 (E4): the delegate reads the game's blocks (the draw's DynamicTransforms) whatever slot it maps
 		// them to, so the notification comes before the slot decision.
 		if (this.delegate != null) this.delegate.uniform(this.enc, uniform.name(), value);
-		int i = index;
+		int i = binding;
 		if (this.delegate != null) {
-			if (this.slots == null || index >= this.slots.length || this.slots[index] < 0) return;
-			i = this.slots[index];
+			if (this.slots == null || listIndex >= this.slots.length || this.slots[listIndex] < 0) return;
+			i = this.slots[listIndex];
 		}
 		switch (uniform.type()) {
 			case UNIFORM_BUFFER -> {
@@ -347,11 +418,11 @@ final class MetalRenderPass implements RenderPassBackend {
 				if (this.delegate != null) {
 					// The sampler goes to each stage's own slot (the reflection's), and to none where the stage has none: an entity overlay
 					// reads its texture by fetch, so both are -1 and only the texture binds (never a sampler at the texture's index).
-					Native.textureSlots(this.enc, i, texture, sampler, this.delegate.vertexSamplerSlot(index), this.delegate.fragmentSamplerSlot(index));
+					Native.textureSlots(this.enc, i, texture, sampler, this.delegate.vertexSamplerSlot(listIndex), this.delegate.fragmentSamplerSlot(listIndex));
 					this.delegate.texture(this.enc, i, ts.view());
 				} else {
 					MetalPipeline p = Objects.requireNonNull(this.pipeline);
-					Native.textureSlots(this.enc, i, texture, sampler, p.vertexSamplers[index], p.fragmentSamplers[index]);
+					Native.textureSlots(this.enc, i, texture, sampler, p.vertexSamplers[binding], p.fragmentSamplers[binding]);
 				}
 				if (this.encoder.encLogOn()) this.encoder.encBind(((MetalTexture.View) ts.view()).metalTexture());
 			}
@@ -366,6 +437,11 @@ final class MetalRenderPass implements RenderPassBackend {
 					return handle;
 				});
 				Native.texture(this.enc, i, view);
+			}
+			case INPUT_ATTACHMENT -> {
+				MetalTexture.View view = (MetalTexture.View) value;
+				Native.texture(this.enc, i, view.handle);
+				if (this.encoder.encLogOn()) this.encoder.encBind(view.metalTexture());
 			}
 		}
 	}

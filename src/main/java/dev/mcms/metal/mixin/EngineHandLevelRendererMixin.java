@@ -9,7 +9,6 @@ import net.minecraft.client.Minecraft;
 import net.minecraft.client.renderer.GameRenderer;
 import net.minecraft.client.renderer.LevelRenderer;
 import net.minecraft.client.renderer.state.level.CameraRenderState;
-import org.joml.Vector4f;
 import org.spongepowered.asm.mixin.Final;
 import org.spongepowered.asm.mixin.Mixin;
 import org.spongepowered.asm.mixin.Shadow;
@@ -42,7 +41,7 @@ abstract class EngineHandLevelRendererMixin {
 		target = "Lcom/mojang/blaze3d/framegraph/FrameGraphBuilder;execute(Lcom/mojang/blaze3d/resource/GraphicsResourceAllocator;Lcom/mojang/blaze3d/framegraph/FrameGraphBuilder$Inspector;)V",
 		ordinal = 0))
 	private void mcms$handSubmitAndPrepare(GraphicsResourceAllocator allocator, boolean advanced,
-			CameraRenderState camera, GpuBufferSlice fogBuffer, Vector4f clearColor, boolean fog, boolean sky,
+			CameraRenderState camera, GpuBufferSlice fogBuffer, boolean renderAlwaysOnTop,
 			CallbackInfo ci) {
 		HandRenderer.get().submitAndPrepare(Minecraft.getInstance(), this.gameRenderer, camera);
 	}

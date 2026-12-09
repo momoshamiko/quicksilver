@@ -5,7 +5,6 @@ import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertTrue;
-import static org.junit.jupiter.api.Assumptions.assumeTrue;
 
 import java.io.InputStream;
 import java.nio.charset.StandardCharsets;
@@ -23,85 +22,11 @@ import org.junit.jupiter.api.Test;
  */
 class SodiumGlobalsLayoutTest {
 
+	// Secondary 26.3 Sodium jars (0.9.3-beta.1..0.9.4-beta.3) are not on the MC 26.4 classpath (ADR 0013).
 	@Test
-	void beta1HasNoCameraOffsetAndIs184Bytes() throws Exception {
-		String jar = System.getProperty("mcms.test.sodium.beta1");
-		assumeTrue(jar != null, "the beta.1 jar path was not set");
-		SodiumGlobals globals = SodiumGlobals.parse(readGlobals(jar));
-		assertTrue(globals.problems().isEmpty(), () -> String.join("; ", globals.problems()));
-		assertEquals(-1L, globals.cameraOffsetAt());
-		assertEquals(184, globals.size());
-		assertEquals(0L, globals.offsetOf("u_ProjectionMatrix"));
-		assertEquals(64L, globals.offsetOf("u_ModelViewMatrix"));
-		assertEquals(128L, globals.offsetOf("u_FogColor"));
-		assertEquals(144L, globals.offsetOf("u_EnvironmentFog"));
-		assertEquals(152L, globals.offsetOf("u_RenderFog"));
-		assertEquals(160L, globals.offsetOf("u_TexelSize"));
-		assertEquals(168L, globals.offsetOf("u_TexCoordShrink"));
-		assertEquals(176L, globals.offsetOf("u_FadePeriodInv"));
-		assertEquals(180L, globals.offsetOf("u_UseRGSS"));
-	}
-
-	@Test
-	void beta5DeclaresTheCameraOffsetAt144AndMovesEveryLaterField() throws Exception {
-		String jar = System.getProperty("mcms.test.sodium.beta5");
-		assumeTrue(jar != null, "the beta.5 jar path was not set");
-		SodiumGlobals globals = SodiumGlobals.parse(readGlobals(jar));
-		assertTrue(globals.problems().isEmpty(), () -> String.join("; ", globals.problems()));
-		assertEquals(144L, globals.cameraOffsetAt());
-		assertEquals(200, globals.size());
-		assertEquals(160L, globals.offsetOf("u_EnvironmentFog"));
-		assertEquals(168L, globals.offsetOf("u_RenderFog"));
-		assertEquals(176L, globals.offsetOf("u_TexelSize"));
-		assertEquals(184L, globals.offsetOf("u_TexCoordShrink"));
-		assertEquals(192L, globals.offsetOf("u_FadePeriodInv"));
-		assertEquals(196L, globals.offsetOf("u_UseRGSS"));
-	}
-
-	@Test
-	void release093DeclaresTheCameraOffsetAt144AndMatchesBeta5() throws Exception {
-		String jar = System.getProperty("mcms.test.sodium.093");
-		assumeTrue(jar != null, "the 0.9.3 jar path was not set");
-		SodiumGlobals globals = SodiumGlobals.parse(readGlobals(jar));
-		assertTrue(globals.problems().isEmpty(), () -> String.join("; ", globals.problems()));
-		assertEquals(144L, globals.cameraOffsetAt());
-		assertEquals(200, globals.size());
-		assertEquals(160L, globals.offsetOf("u_EnvironmentFog"));
-		assertEquals(168L, globals.offsetOf("u_RenderFog"));
-		assertEquals(176L, globals.offsetOf("u_TexelSize"));
-		assertEquals(184L, globals.offsetOf("u_TexCoordShrink"));
-		assertEquals(192L, globals.offsetOf("u_FadePeriodInv"));
-		assertEquals(196L, globals.offsetOf("u_UseRGSS"));
-	}
-
-	@Test
-	void release094Beta3DeclaresTheCameraOffsetAt144AndMatches093() throws Exception {
-		String jar = System.getProperty("mcms.test.sodium.094beta3");
-		assumeTrue(jar != null, "the 0.9.4-beta.3 jar path was not set");
-		String text = readGlobals(jar);
-		SodiumGlobals globals = SodiumGlobals.parse(text);
-		assertTrue(globals.problems().isEmpty(), () -> String.join("; ", globals.problems()));
-		assertEquals(144L, globals.cameraOffsetAt());
-		assertEquals(200, globals.size());
-		assertEquals(0L, globals.offsetOf("u_ProjectionMatrix"));
-		assertEquals(64L, globals.offsetOf("u_ModelViewMatrix"));
-		assertEquals(128L, globals.offsetOf("u_FogColor"));
-		assertEquals(160L, globals.offsetOf("u_EnvironmentFog"));
-		assertEquals(168L, globals.offsetOf("u_RenderFog"));
-		assertEquals(176L, globals.offsetOf("u_TexelSize"));
-		assertEquals(184L, globals.offsetOf("u_TexCoordShrink"));
-		assertEquals(192L, globals.offsetOf("u_FadePeriodInv"));
-		assertEquals(196L, globals.offsetOf("u_UseRGSS"));
-		String jar093 = System.getProperty("mcms.test.sodium.093");
-		if (jar093 != null) {
-			assertEquals(readGlobals(jar093), text, "globals.glsl matches Sodium 0.9.3");
-		}
-	}
-
-	@Test
-	void release094DeclaresTheCameraOffsetAt144AndMatches093() throws Exception {
+	void release094DeclaresTheCameraOffsetAt144AndMatchesLayout() throws Exception {
 		String jar = System.getProperty("mcms.test.sodium.094");
-		assumeTrue(jar != null, "the 0.9.4 jar path was not set");
+		assertNotNull(jar, "the 0.9.4+mc26.4 jar path must be set by build.gradle");
 		String text = readGlobals(jar);
 		SodiumGlobals globals = SodiumGlobals.parse(text);
 		assertTrue(globals.problems().isEmpty(), () -> String.join("; ", globals.problems()));
@@ -116,10 +41,6 @@ class SodiumGlobalsLayoutTest {
 		assertEquals(184L, globals.offsetOf("u_TexCoordShrink"));
 		assertEquals(192L, globals.offsetOf("u_FadePeriodInv"));
 		assertEquals(196L, globals.offsetOf("u_UseRGSS"));
-		String jar093 = System.getProperty("mcms.test.sodium.093");
-		if (jar093 != null) {
-			assertEquals(readGlobals(jar093), text, "globals.glsl matches Sodium 0.9.3");
-		}
 	}
 
 	@Test
@@ -160,7 +81,7 @@ class SodiumGlobalsLayoutTest {
 	private static String readGlobals(String jar) throws Exception {
 		try (ZipFile zip = new ZipFile(jar)) {
 			ZipEntry entry = zip.getEntry("assets/sodium/shaders/include/globals.glsl");
-			assumeTrue(entry != null, "no globals.glsl in " + jar);
+			assertNotNull(entry, "no globals.glsl in " + jar);
 			try (InputStream in = zip.getInputStream(entry)) {
 				return new String(in.readAllBytes(), StandardCharsets.UTF_8);
 			}

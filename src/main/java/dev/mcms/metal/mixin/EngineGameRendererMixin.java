@@ -15,21 +15,21 @@ import org.spongepowered.asm.mixin.injection.Inject;
 import org.spongepowered.asm.mixin.injection.callback.CallbackInfo;
 
 /**
- * The engine's two hooks in {@code GameRenderer.render()V} (javap against minecraft-merged-deobf-26.3.jar,
- * 2026-11-13):
+ * The engine's two hooks in {@code GameRenderer.render()V} (javap against minecraft-merged-deobf-26.4.jar):
  *
  * <ul>
- * <li>Frame start, injected before the method's first {@code RenderSystem.getDevice()} call at bytecode 61 — the join
- * right after the conditional {@code resize(II)V} call at bytecode 58, where the main render target holds its new
- * size. The hook runs every frame (a plain {@code resize} injection would fire on resize frames only, because the
- * game skips the call when the size did not change). Here the engine captures and updates the frame uniforms, reads
- * {@code mainRenderTarget.width/height} for its target sizes and takes a finished background load. Off the engine is
- * inert: one settings check, no allocation.</li>
- * <li>After the level, injected after the {@code renderLevel()V} call at bytecode 261 (world, hand and 3D HUD drawn),
- * before {@code tryTakeScreenshotIfNeeded()V} (265), {@code LevelRenderer.blitEntityOutline()V} (275) and
- * {@code applyPostEffects()V} (279), so the world icon shows the pack's picture and the game's post effects and the
+ * <li>Frame start, injected after {@code GlobalSettingsUniform.update(IIDJFILnet/minecraft/world/phys/Vec3;Z)V} at
+ * bytecode 175 — the unconditional join right after the conditional {@code resize(II)V} call at bytecode 58 (where the
+ * main render target holds its new size) and before {@code if (this.gameRenderState.shouldRenderLevel)} at bytecode
+ * 185. In MC 26.4, the first {@code RenderSystem.getDevice()} call (bc 253) moved inside the {@code !shouldRenderLevel}
+ * branch, so hooking {@code GlobalSettingsUniform.update} ensures the hook runs on every frame (world and menu alike).
+ * Here the engine captures and updates the frame uniforms, reads {@code mainRenderTarget.width/height} for its target
+ * sizes and takes a finished background load. Off the engine is inert: one settings check, no allocation.</li>
+ * <li>After the level, injected after the {@code renderLevel()V} call at bytecode 223 (world, hand and 3D HUD drawn),
+ * before {@code tryTakeScreenshotIfNeeded()V} (227), {@code LevelRenderer.blitEntityOutline()V} (237) and
+ * {@code applyPostEffects()V} (241), so the world icon shows the pack's picture and the game's post effects and the
  * GUI draw on top of the final pass's output. Here the engine runs the pack's full-screen passes on the backend's
- * frame encoder (EngineFrame). The call sits inside the {@code shouldRenderLevel} branch (bc 223 {@code ifeq 291}),
+ * frame encoder (EngineFrame). The call sits inside the {@code shouldRenderLevel} branch (bc 185 {@code ifeq 253}),
  * so no pass runs on menu frames.</li>
  * </ul>
  */
@@ -48,8 +48,8 @@ abstract class EngineGameRendererMixin {
 	private RenderTarget mainRenderTarget;
 
 	@Inject(method = "render()V", at = @At(value = "INVOKE",
-		target = "Lcom/mojang/blaze3d/systems/RenderSystem;getDevice()Lcom/mojang/renderpearl/api/device/GpuDevice;",
-		ordinal = 0))
+		target = "Lnet/minecraft/client/renderer/GlobalSettingsUniform;update(IIDJFILnet/minecraft/world/phys/Vec3;Z)V",
+		shift = At.Shift.AFTER))
 	private void mcms$engineFrameStart(CallbackInfo ci) {
 		float partialTick = 0f;
 		// The frame's partial tick as the game itself reads it two calls later (GameRenderState.levelRenderState.

@@ -18,18 +18,24 @@
  * longer name Vitrail as the frontend.
  */
 package dev.mcms.metal;
+import com.mojang.renderpearl.api.GpuFormat;
 import com.mojang.renderpearl.api.pipeline.BindGroupLayout;
 import com.mojang.renderpearl.api.pipeline.ColorTargetState;
+import com.mojang.renderpearl.api.pipeline.CompiledRenderPipeline;
 import com.mojang.renderpearl.api.pipeline.DepthStencilState;
 import com.mojang.renderpearl.api.pipeline.PolygonMode;
 import com.mojang.renderpearl.api.pipeline.PrimitiveTopology;
+import com.mojang.renderpearl.api.pipeline.RenderPassLayout;
 import com.mojang.renderpearl.api.pipeline.ShaderType;
+import com.mojang.renderpearl.api.pipeline.SpvModule;
+import com.mojang.renderpearl.api.pipeline.StencilTest;
 import com.mojang.renderpearl.backend.api.BackendRenderPipeline;
-import com.mojang.renderpearl.backend.api.SpvModule;
+import it.unimi.dsi.fastutil.bytes.ByteList;
 import java.io.IOException;
 import java.io.UncheckedIOException;
 import java.nio.ByteBuffer;
 import java.nio.IntBuffer;
+import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Comparator;
 import java.nio.file.Files;
@@ -63,12 +69,18 @@ final class MetalPipeline implements BackendRenderPipeline {
 		return p == null || p.equals("false") ? null : p.isEmpty() || p.equals("true") ? "gpucount.jsonl" : p;
 	}
 
-	/** Metal bakes the depth attachment format into the pipeline, so like Vulkan there's one for passes with depth and one without. */
+	/** Compiled pipeline state for the subpass's formats; withoutDepth is only non-zero for legacy dual-PSO test fixtures. */
 	final long withDepth;
 	final long withoutDepth;
 	final long depthState;
+	final boolean hasStencil;
+	final int stencilFrontRef;
+	final int stencilBackRef;
 	final List<BindGroupLayout.UniformDescription> uniforms;
-	/** Per uniform, the sampler slot its texture's sampler takes in the vertex and in the fragment stage; -1: none (samplerSlots). */
+	/** SPIR-V binding number for each entry in {@link #uniforms}, and one past the highest binding. */
+	final int[] uniformBindings;
+	final int bindingSlots;
+	/** Per SPIR-V binding, the sampler slot its texture's sampler takes in the vertex and in the fragment stage; -1: none (samplerSlots). */
 	final int[] vertexSamplers, fragmentSamplers;
 	final boolean cull;
 	final boolean wireframe;
@@ -81,23 +93,36 @@ final class MetalPipeline implements BackendRenderPipeline {
 	private final MetalEncoder encoder;
 	private boolean closed;
 
-	private MetalPipeline(MetalEncoder encoder, long withDepth, long withoutDepth, long depthState, CreateInfo info, int[] vertexSamplers, int[] fragmentSamplers) {
+	private MetalPipeline(MetalEncoder encoder, long withDepth, long withoutDepth, long depthState,
+			CompiledRenderPipeline.CreateInfo info, List<BindGroupLayout.UniformDescription> uniforms,
+			int[] uniformBindings, int bindingSlots, int[] vertexSamplers, int[] fragmentSamplers) {
 		this.encoder = encoder;
 		this.withDepth = withDepth;
 		this.withoutDepth = withoutDepth;
 		this.vertexStrides = info.vertexBuffers().stream()
-			.mapToInt(BackendRenderPipeline.CreateInfo.VertexBuffer::stride).toArray();
+			.mapToInt(CompiledRenderPipeline.CreateInfo.VertexBuffer::stride).toArray();
 		this.depthState = depthState;
 		this.name = info.name();
-		this.uniforms = info.uniforms();
+		this.uniforms = uniforms;
+		this.uniformBindings = uniformBindings;
+		this.bindingSlots = bindingSlots;
 		this.cull = info.cull();
 		this.wireframe = info.polygonMode() == PolygonMode.WIREFRAME;
 		DepthStencilState depth = info.depthStencilState();
 		this.depthBiasConstant = depth != null ? depth.depthBiasConstant() : 0;
 		this.depthBiasSlope = depth != null ? depth.depthBiasScaleFactor() : 0;
+		StencilTest st = depth != null ? depth.stencilTest() : null;
+		this.hasStencil = st != null;
+		this.stencilFrontRef = st != null ? (st.front().reference() & 0xFF) : 0;
+		this.stencilBackRef = st != null ? (st.back().reference() & 0xFF) : 0;
 		this.primitive = MetalConst.primitive(info.primitiveTopology());
 		this.vertexSamplers = vertexSamplers;
 		this.fragmentSamplers = fragmentSamplers;
+	}
+
+	/** Pipeline state handle for the pass (single-PSO subpass pipelines always use {@link #withDepth}). */
+	long pso(boolean passHasDepth) {
+		return this.withoutDepth == 0 ? this.withDepth : (passHasDepth ? this.withDepth : this.withoutDepth);
 	}
 
 	/**
@@ -106,9 +131,7 @@ final class MetalPipeline implements BackendRenderPipeline {
 	 * the clouds' GPU-test drives the backend's real pass entry points with this instead of a compiled SPIR-V pair.
 	 */
 	static MetalPipeline detached(String name, List<BindGroupLayout.UniformDescription> uniforms) {
-		CreateInfo info = new CreateInfo(name, List.of(), List.of(), List.of(), List.copyOf(uniforms), 0, null,
-			PolygonMode.FILL, false, List.of(), PrimitiveTopology.TRIANGLES);
-		return new MetalPipeline(null, 0, 0, 0, info, new int[0], new int[0]);
+		return synthetic(name, uniforms, 0, 0, new int[0], new int[0]);
 	}
 
 	/**
@@ -124,9 +147,22 @@ final class MetalPipeline implements BackendRenderPipeline {
 	/** 2026-11-15 (E6): {@link #withStates} with the per-stage sampler slots of each uniform (-1: that stage samples none). */
 	static MetalPipeline withStates(String name, List<BindGroupLayout.UniformDescription> uniforms, long withDepth,
 			long withoutDepth, int[] vertexSamplers, int[] fragmentSamplers) {
-		CreateInfo info = new CreateInfo(name, List.of(), List.of(), List.of(), List.copyOf(uniforms), 0, null,
-			PolygonMode.FILL, false, List.of(), PrimitiveTopology.TRIANGLES);
-		return new MetalPipeline(null, withDepth, withoutDepth, 0, info, vertexSamplers.clone(), fragmentSamplers.clone());
+		return synthetic(name, uniforms, withDepth, withoutDepth, vertexSamplers.clone(), fragmentSamplers.clone());
+	}
+
+	private static MetalPipeline synthetic(String name, List<BindGroupLayout.UniformDescription> uniforms, long withDepth,
+			long withoutDepth, int[] vertexSamplers, int[] fragmentSamplers) {
+		List<BindGroupLayout.UniformDescription> copy = List.copyOf(uniforms);
+		int[] bindings = new int[copy.size()];
+		List<CompiledRenderPipeline.CreateInfo.Uniform> raw = new ArrayList<>(copy.size());
+		for (int i = 0; i < copy.size(); i++) {
+			bindings[i] = i;
+			BindGroupLayout.UniformDescription u = copy.get(i);
+			raw.add(new CompiledRenderPipeline.CreateInfo.Uniform(u.name(), -1, i, u.type(), u.gpuFormat()));
+		}
+		CompiledRenderPipeline.CreateInfo info = new CompiledRenderPipeline.CreateInfo(name, List.of(), List.of(), List.of(), raw, 0, null,
+			PolygonMode.FILL, false, List.of(), PrimitiveTopology.TRIANGLES, null);
+		return new MetalPipeline(null, withDepth, withoutDepth, 0, info, copy, bindings, copy.size(), vertexSamplers, fragmentSamplers);
 	}
 
 	/** Time spent creating pipelines so far, by step, for the bench's startup breakdown (read reflectively). */
@@ -137,26 +173,36 @@ final class MetalPipeline implements BackendRenderPipeline {
 			"mslCacheHits", mslHits.get(), "mslCacheMismatches", mslMismatches.get());
 	}
 
-	static @Nullable MetalPipeline compile(MetalEncoder encoder, CreateInfo info) {
+	static @Nullable MetalPipeline compile(MetalEncoder encoder, CompiledRenderPipeline.CreateInfo info) {
 		long ctx = encoder.ctx;
 		long t0 = System.nanoTime(), t1 = t0, t2 = t0;
-		CreateInfo.Shader vertex = shader(info, ShaderType.VERTEX), fragment = shader(info, ShaderType.FRAGMENT);
+		SpvModule vertex = shader(info, ShaderType.VERTEX), fragment = shader(info, ShaderType.FRAGMENT);
 		long vlib = 0, flib = 0;
 		// The translated sources can be far bigger than LWJGL's 64 KB MemoryStack (Complementary's programs overflow it),
 		// so they live in heap-allocated direct memory, freed in the finally below.
 		ByteBuffer vmsl = null, fmsl = null;
 		try (MemoryStack stack = MemoryStack.stackPush()) {
 			long err = stack.nmalloc(1, 4096);
-			int uniformCount = info.uniforms().size();
-			if (uniformCount > MetalConst.PUSH_CONSTANTS_INDEX) {
-				throw new IllegalStateException(info.name() + " binds " + uniformCount + " uniforms, past the " + MetalConst.PUSH_CONSTANTS_INDEX
-					+ " argument slots this backend gives them (push constants and vertex buffers take the rest)");
+			List<CompiledRenderPipeline.CreateInfo.Uniform> rawUniforms = info.uniforms();
+			List<BindGroupLayout.UniformDescription> uniforms = new ArrayList<>(rawUniforms.size());
+			int[] uniformBindings = new int[rawUniforms.size()];
+			int bindingSlots = 0;
+			for (int i = 0; i < rawUniforms.size(); i++) {
+				CompiledRenderPipeline.CreateInfo.Uniform u = rawUniforms.get(i);
+				uniforms.add(new BindGroupLayout.UniformDescription(u.name(), u.type(), u.gpuFormat()));
+				int b = u.binding();
+				if (b < 0 || b >= MetalConst.PUSH_CONSTANTS_INDEX) {
+					throw new IllegalStateException(info.name() + " binds uniform '" + u.name() + "' at binding " + b
+						+ ", outside the 0.." + (MetalConst.PUSH_CONSTANTS_INDEX - 1) + " argument slots this backend gives uniforms");
+				}
+				uniformBindings[i] = b;
+				if (b + 1 > bindingSlots) bindingSlots = b + 1;
 			}
-			int[] vslots = samplerSlots(info.name(), "vertex", SpirvResources.read(vertex.module().spv()), uniformCount);
-			int[] fslots = samplerSlots(info.name(), "fragment", SpirvResources.read(fragment.module().spv()), uniformCount);
+			int[] vslots = samplerSlots(info.name(), "vertex", SpirvResources.read(vertex.spv()), bindingSlots);
+			int[] fslots = samplerSlots(info.name(), "fragment", SpirvResources.read(fragment.spv()), bindingSlots);
 			boolean points = info.primitiveTopology() == PrimitiveTopology.POINTS;
-			Translated v = translate(vertex.module(), uniformCount, vslots, points);
-			Translated f = translate(fragment.module(), uniformCount, fslots, false);
+			Translated v = translate(vertex, uniformBindings, bindingSlots, vslots, points);
+			Translated f = translate(fragment, uniformBindings, bindingSlots, fslots, false);
 			if (DUMP_DIR != null) dump(info.name(), v, f);
 			if (OVERRIDE_DIR != null) {
 				v = override(info.name() + ".vs.metal", v);
@@ -176,26 +222,34 @@ final class MetalPipeline implements BackendRenderPipeline {
 			t2 = System.nanoTime();
 			long vname = MemoryUtil.memAddress(stack.UTF8(v.entry)), fname = MemoryUtil.memAddress(stack.UTF8(f.entry));
 			DepthStencilState depth = info.depthStencilState();
+			RenderPassLayout.Subpass subpass = Objects.requireNonNull(info.subpass(), info.name() + " has no RenderPassLayout.Subpass");
+			int dsIdx = subpass.depthStencilAttachment();
+			@Nullable GpuFormat dsFormat = dsIdx == RenderPassLayout.ATTACHMENT_UNUSED ? null
+				: subpass.renderPassLayout().attachmentFormats().get(dsIdx);
+			int depthMtlFormat = dsFormat != null && dsFormat.hasDepthAspect() ? MetalConst.pixelFormat(dsFormat) : 0;
+			int stencilMtlFormat = dsFormat != null && dsFormat.hasStencilAspect() ? MetalConst.pixelFormat(dsFormat) : 0;
 			if (GPU_COUNT) Native.gpuCountLabel(info.name());  // -Dmcms.metal.gpuCount: names the per-pipeline counts
-			long withDepth = pipelineNewCounted(ctx, vlib, vname, flib, fname, describe(stack, info, true), err, 4096);
-			if (withDepth == 0) throw new IllegalStateException(info.name() + ": " + MemoryUtil.memUTF8(err));
-			long withoutDepth = 0;
-			if (depth == null) {
-				if (GPU_COUNT) Native.gpuCountLabel(info.name() + " (no depth)");
-				withoutDepth = pipelineNewCounted(ctx, vlib, vname, flib, fname, describe(stack, info, false), err, 4096);
-				if (withoutDepth == 0) {
-					Native.release(withDepth);
-					throw new IllegalStateException(info.name() + ": " + MemoryUtil.memUTF8(err));
-				}
+			long pso = pipelineNewCounted(ctx, vlib, vname, flib, fname, describe(stack, info, depthMtlFormat), stencilMtlFormat, err, 4096);
+			if (pso == 0) throw new IllegalStateException(info.name() + ": " + MemoryUtil.memUTF8(err));
+			int compare = depth == null || depth.depthTest() == null ? 7 : MetalConst.compare(depth.depthTest());
+			int writeDepth = depth != null && depth.writeDepth() ? 1 : 0;
+			long depthState;
+			StencilTest st = depth != null ? depth.stencilTest() : null;
+			if (st != null) {
+				StencilTest.PerFace fr = st.front(), bk = st.back();
+				depthState = Native.depthStateStencilNew(ctx, compare, writeDepth,
+					MetalConst.compare(fr.compare()), MetalConst.stencilOp(fr.fail()), MetalConst.stencilOp(fr.depthFail()), MetalConst.stencilOp(fr.pass()),
+					fr.compareMask() & 0xFF, fr.writeMask() & 0xFF,
+					MetalConst.compare(bk.compare()), MetalConst.stencilOp(bk.fail()), MetalConst.stencilOp(bk.depthFail()), MetalConst.stencilOp(bk.pass()),
+					bk.compareMask() & 0xFF, bk.writeMask() & 0xFF);
+			} else {
+				depthState = Native.depthStateNew(ctx, compare, writeDepth);
 			}
-			int compare = depth == null ? 7 : MetalConst.compare(depth.depthTest());
-			long depthState = Native.depthStateNew(ctx, compare, depth != null && depth.writeDepth() ? 1 : 0);
 			if (depthState == 0) {
-				Native.release(withDepth);
-				if (withoutDepth != 0) Native.release(withoutDepth);
+				Native.release(pso);
 				throw new IllegalStateException(info.name() + ": couldn't create Metal depth stencil state");
 			}
-			MetalPipeline pipeline = new MetalPipeline(encoder, withDepth, withoutDepth, depthState, info, vslots, fslots);
+			MetalPipeline pipeline = new MetalPipeline(encoder, pso, 0, depthState, info, List.copyOf(uniforms), uniformBindings, bindingSlots, vslots, fslots);
 			return pipeline;
 		} finally {
 			if (vmsl != null) MemoryUtil.memFree(vmsl);
@@ -249,31 +303,54 @@ final class MetalPipeline implements BackendRenderPipeline {
 		}
 	}
 
-	private static CreateInfo.Shader shader(CreateInfo info, ShaderType type) {
-		return info.shaders().stream().filter(s -> s.module().type() == type).findFirst()
+	private static SpvModule shader(CompiledRenderPipeline.CreateInfo info, ShaderType type) {
+		return info.shaders().stream().filter(s -> s.type() == type).findFirst()
 			.orElseThrow(() -> new IllegalStateException(info.name() + " has no " + type + " shader"));
 	}
 
-	/** Packs the pipeline layout into the int array mc_pipeline_new reads (see mcmetal.m). */
-	private static long describe(MemoryStack stack, CreateInfo info, boolean hasDepth) {
-		IntBuffer d = stack.mallocInt(5 + info.vertexBuffers().size() * 3 + info.attribBindings().size() * 4 + info.colorTargetStates().size() * 9);
-		List<CreateInfo.VertexBuffer> buffers = info.vertexBuffers();
-		List<CreateInfo.AttribBinding> attributes = info.attribBindings();
+	/** Packs the pipeline layout into the int array mc_pipeline_new_stencil reads (see mcmetal.m). */
+	private static long describe(MemoryStack stack, CompiledRenderPipeline.CreateInfo info, int depthMtlFormat) {
+		RenderPassLayout.Subpass subpass = info.subpass();
+		GpuFormat @Nullable [] extraFormats = MetalBridge.extraColorFormats(info.name());
+		ByteList colorIndices = subpass.colorAttachments();
+		List<GpuFormat> attachmentFormats = subpass.renderPassLayout().attachmentFormats();
+		List<ColorTargetState> colorStates = info.colorTargetStates();
+		int colorCount = extraFormats != null ? extraFormats.length : colorIndices.size();
+		IntBuffer d = stack.mallocInt(5 + info.vertexBuffers().size() * 3 + info.attribBindings().size() * 4 + colorCount * 9);
+		List<CompiledRenderPipeline.CreateInfo.VertexBuffer> buffers = info.vertexBuffers();
+		List<CompiledRenderPipeline.CreateInfo.AttribBinding> attributes = info.attribBindings();
 		d.put(buffers.size());
-		for (CreateInfo.VertexBuffer vb : buffers) d.put(MetalConst.VERTEX_BUFFER_BASE + vb.bufferSlot()).put(vb.stride()).put(vb.stepRate());
+		for (CompiledRenderPipeline.CreateInfo.VertexBuffer vb : buffers) d.put(MetalConst.VERTEX_BUFFER_BASE + vb.bufferSlot()).put(vb.stride()).put(vb.stepRate());
 		d.put(attributes.size());
-		for (CreateInfo.AttribBinding a : attributes) {
+		for (CompiledRenderPipeline.CreateInfo.AttribBinding a : attributes) {
 			d.put(a.location()).put(MetalConst.VERTEX_BUFFER_BASE + a.bufferSlot()).put(a.offset()).put(MetalConst.vertexFormat(a.format()));
 		}
-		d.put(info.colorTargetStates().size());
-		for (@Nullable ColorTargetState c : info.colorTargetStates()) {
+		d.put(colorCount);
+		for (int i = 0; i < colorCount; i++) {
+			int pixelFormat;
+			if (extraFormats != null) {
+				if (extraFormats[i] == null) {
+					d.put(new int[9]);
+					continue;
+				}
+				pixelFormat = MetalConst.pixelFormat(extraFormats[i]);
+			} else {
+				int attIdx = colorIndices.getByte(i);
+				if (attIdx == RenderPassLayout.ATTACHMENT_UNUSED) {
+					d.put(new int[9]);
+					continue;
+				}
+				pixelFormat = MetalConst.pixelFormat(attachmentFormats.get(attIdx));
+			}
+			@Nullable ColorTargetState c = i < colorStates.size() ? colorStates.get(i) : null;
 			if (c == null) {
-				d.put(new int[9]);
+				// Attachment exists in the subpass, so Metal requires matching pixelFormat with writeMask = None.
+				d.put(pixelFormat).put(0).put(new int[] {0, 1, 0, 0, 1, 0, 0});
 				continue;
 			}
 			// MTLColorWriteMask is ABGR-ordered (red = 8), renderpearl's is RGBA-ordered (red = 1).
 			int mask = (c.writeRed() ? 8 : 0) | (c.writeGreen() ? 4 : 0) | (c.writeBlue() ? 2 : 0) | (c.writeAlpha() ? 1 : 0);
-			d.put(MetalConst.pixelFormat(c.format())).put(mask);
+			d.put(pixelFormat).put(mask);
 			if (c.blendFunction().isPresent()) {
 				var b = c.blendFunction().get();
 				d.put(1).put(MetalConst.blendFactor(b.color().sourceFactor())).put(MetalConst.blendFactor(b.color().destFactor())).put(MetalConst.blendOp(b.color().op()))
@@ -282,7 +359,7 @@ final class MetalPipeline implements BackendRenderPipeline {
 				d.put(new int[] {0, 1, 0, 0, 1, 0, 0});
 			}
 		}
-		d.put(hasDepth ? MetalConst.pixelFormat(com.mojang.renderpearl.api.GpuFormat.D32_FLOAT) : 0);
+		d.put(depthMtlFormat);
 		d.put(MetalConst.topologyClass(info.primitiveTopology()));
 		return MemoryUtil.memAddress(d.flip());
 	}
@@ -306,7 +383,7 @@ final class MetalPipeline implements BackendRenderPipeline {
 	 * What the translation depends on besides its inputs: this class's code (options, bindings) and the SPIRV-Cross build.
 	 * Bump this whenever a change to the translation options should invalidate every cached MSL file.
 	 */
-	private static final int TRANSLATION_VERSION = 4;
+	private static final int TRANSLATION_VERSION = 5;
 	private static final String MSL_KEY_SALT = MSL_CACHE ? mslSalt() : null;
 
 	private static String mslSalt() {
@@ -322,19 +399,23 @@ final class MetalPipeline implements BackendRenderPipeline {
 	static final java.util.concurrent.atomic.AtomicInteger mslMisses = new java.util.concurrent.atomic.AtomicInteger();
 
 	/** points: the pipeline draws points, so its vertex function may write point_size (ignored for fragment modules). */
-	private static Translated translate(SpvModule module, int uniformCount, int[] samplerSlots, boolean points) {
-		if (!MSL_CACHE) return translateNow(module, uniformCount, samplerSlots, points);
+	private static Translated translate(SpvModule module, int[] uniformBindings, int bindingSlots, int[] samplerSlots, boolean points) {
+		if (!MSL_CACHE) return translateNow(module, uniformBindings, bindingSlots, samplerSlots, points);
 		String key;
 		try {
 			java.security.MessageDigest md = java.security.MessageDigest.getInstance("SHA-256");
 			md.update(MSL_KEY_SALT.getBytes(java.nio.charset.StandardCharsets.UTF_8));
 			md.update((byte) module.type().ordinal());
-			md.update(java.nio.ByteBuffer.allocate(4).putInt(uniformCount).array());
+			md.update(module.entryPoint().getBytes(java.nio.charset.StandardCharsets.UTF_8));
+			java.nio.ByteBuffer bb = java.nio.ByteBuffer.allocate(4 * (1 + uniformBindings.length));
+			bb.putInt(bindingSlots);
+			for (int b : uniformBindings) bb.putInt(b);
+			md.update(bb.array());
 			if (module.type() == ShaderType.VERTEX) md.update((byte) (points ? 1 : 0));
 			md.update(module.spv().duplicate());
 			key = java.util.HexFormat.of().formatHex(md.digest());
 		} catch (java.security.NoSuchAlgorithmException e) {
-			return translateNow(module, uniformCount, samplerSlots, points);
+			return translateNow(module, uniformBindings, bindingSlots, samplerSlots, points);
 		}
 		java.nio.file.Path file = MSL_DIR.resolve(key);
 		try {
@@ -343,13 +424,13 @@ final class MetalPipeline implements BackendRenderPipeline {
 			if (nl > 0) {
 				mslHits.incrementAndGet();
 				Translated hit = new Translated(text.substring(nl + 1), text.substring(0, nl));
-				if (MSL_MODE.equals("verify") && !hit.equals(translateNow(module, uniformCount, samplerSlots, points))) mslMismatches.incrementAndGet();
+				if (MSL_MODE.equals("verify") && !hit.equals(translateNow(module, uniformBindings, bindingSlots, samplerSlots, points))) mslMismatches.incrementAndGet();
 				return hit;
 			}
 		} catch (java.io.IOException missing) {
 			// not cached yet
 		}
-		Translated t = translateNow(module, uniformCount, samplerSlots, points);
+		Translated t = translateNow(module, uniformBindings, bindingSlots, samplerSlots, points);
 		mslMisses.incrementAndGet();
 		try {
 			java.nio.file.Files.createDirectories(MSL_DIR);
@@ -370,7 +451,7 @@ final class MetalPipeline implements BackendRenderPipeline {
 		return t;
 	}
 
-	private static Translated translateNow(SpvModule module, int uniformCount, int[] samplerSlots, boolean points) {
+	private static Translated translateNow(SpvModule module, int[] uniformBindings, int bindingSlots, int[] samplerSlots, boolean points) {
 		boolean vertex = module.type() == ShaderType.VERTEX;
 		int model = vertex ? Spv.SpvExecutionModelVertex : Spv.SpvExecutionModelFragment;
 		IntBuffer spirv = module.spv().duplicate().order(java.nio.ByteOrder.LITTLE_ENDIAN).asIntBuffer();
@@ -399,14 +480,14 @@ final class MetalPipeline implements BackendRenderPipeline {
 					spvc_compiler_options_set_bool(options, SPVC_COMPILER_OPTION_MSL_ENABLE_POINT_SIZE_BUILTIN, points);
 				}
 				check(context, spvc_compiler_install_compiler_options(compiler, options), "install options");
-				for (int i = 0; i < uniformCount; i++) bind(stack, compiler, model, 0, i, i, samplerSlots[i] >= 0 ? samplerSlots[i] : i);
+				for (int b : uniformBindings) bind(stack, compiler, model, 0, b, b, samplerSlots[b] >= 0 ? samplerSlots[b] : b);
 				bind(stack, compiler, model, SPVC_MSL_PUSH_CONSTANT_DESC_SET, SPVC_MSL_PUSH_CONSTANT_BINDING, MetalConst.PUSH_CONSTANTS_INDEX,
 					MetalConst.PUSH_CONSTANTS_INDEX);
 				compareSamplers(stack, context, compiler);
-				fetchSamplers(stack, context, compiler, SpirvResources.read(module.spv()), uniformCount);
+				fetchSamplers(stack, context, compiler, SpirvResources.read(module.spv()), bindingSlots);
 				check(context, spvc_compiler_compile(compiler, out), "compile");
 				String msl = MemoryUtil.memUTF8(out.get(0));
-				return new Translated(msl, spvc_compiler_get_cleansed_entry_point_name(compiler, "main", model));
+				return new Translated(msl, spvc_compiler_get_cleansed_entry_point_name(compiler, module.entryPoint(), model));
 			} finally {
 				spvc_context_destroy(context);
 			}
@@ -507,9 +588,9 @@ final class MetalPipeline implements BackendRenderPipeline {
 		}
 	}
 
-	/** Native.pipelineNew, counted per frame by the frame log (-Dmcms.metal.frameLog). */
-	private static long pipelineNewCounted(long ctx, long vlib, long vname, long flib, long fname, long desc, long err, int errLength) {
+	/** Native.pipelineNewStencil, counted per frame by the frame log (-Dmcms.metal.frameLog). */
+	private static long pipelineNewCounted(long ctx, long vlib, long vname, long flib, long fname, long desc, int stencilFormat, long err, int errLength) {
 		if (FrameLog.ON) FrameLog.op(FrameLog.PIPELINES, 1);
-		return Native.pipelineNew(ctx, vlib, vname, flib, fname, desc, err, errLength);
+		return Native.pipelineNewStencil(ctx, vlib, vname, flib, fname, desc, stencilFormat, err, errLength);
 	}
 }

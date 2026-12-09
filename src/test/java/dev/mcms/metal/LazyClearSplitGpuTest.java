@@ -11,6 +11,7 @@ import com.mojang.renderpearl.api.textures.GpuTexture;
 import dev.mcms.shaders.metal.HeadlessGpu;
 import java.util.ArrayList;
 import java.util.List;
+import net.minecraft.client.renderer.RenderPassLayouts;
 import org.joml.Vector4f;
 import org.junit.jupiter.api.Tag;
 import org.junit.jupiter.api.Test;
@@ -57,10 +58,9 @@ class LazyClearSplitGpuTest {
 
 			MetalHooks.encoderTrace = trace;
 			try {
-				RenderPassDescriptor pass = RenderPassDescriptor.builder(() -> "lazy split")
-					.withColorAttachment(a)
-					.withRenderArea(new RenderPass.RenderArea(0, 0, W, H))
-					.build();
+				RenderPassDescriptor.Builder passBuilder = RenderPassDescriptor.builder(() -> "lazy split", RenderPassLayouts.COLOR_ONLY);
+				passBuilder.withAttachment(a);
+				RenderPassDescriptor pass = passBuilder.build(new RenderPass.RenderArea(0, 0, W, H));
 				encoder.createRenderPass(pass);
 				encoder.splitRenderPass(new long[] { b.handle }, null, 0, false, 0f, W, H);
 				encoder.flushClearInPass(sampled);

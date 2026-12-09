@@ -4,7 +4,7 @@ package dev.mcms.shaders.runtime.gbuffers;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import com.mojang.renderpearl.api.buffers.GpuBuffer;
-import com.mojang.renderpearl.api.pipeline.RenderPipeline;
+import com.mojang.blaze3d.pipeline.RenderPipeline;
 import dev.mcms.metal.MetalBridge;
 import dev.mcms.shaders.pack.PackModel;
 import dev.mcms.shaders.pack.PackSource;
@@ -21,6 +21,11 @@ import java.nio.file.Path;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Properties;
+import net.minecraft.client.CloudStatus;
+import net.minecraft.client.renderer.ShaderManager;
+import net.minecraft.client.renderer.pipeline.RenderPipelines;
+import net.minecraft.client.renderer.pipeline.variant.DebugPrimitiveRenderPipelineVariant;
+import net.minecraft.client.renderer.state.OptionsRenderState;
 import org.joml.Matrix4f;
 
 /**
@@ -61,9 +66,25 @@ final class GbufferFixtures {
 
 	/** The game's own pipeline list the engine maps at install (Engine.gamePipelines). */
 	static List<RenderPipeline> gamePipelines() {
-		List<RenderPipeline> all = new ArrayList<>(net.minecraft.client.renderer.RenderPipelines.requiredPipelines());
-		all.addAll(net.minecraft.client.renderer.RenderPipelines.optionalPipelines());
-		return all;
+		java.util.LinkedHashSet<RenderPipeline> all = new java.util.LinkedHashSet<>();
+		RenderPipelines.staticPipelinesToPrecompile().forEach(key -> all.add(key.pipeline()));
+		OptionsRenderState fancy = new OptionsRenderState();
+		fancy.improvedTransparency = false;
+		fancy.improvedFog = false;
+		fancy.cloudStatus = CloudStatus.FANCY;
+		RenderPipelines.dynamicPipelinesToPrecompile(new ShaderManager.PipelineCompilationContext(fancy, false))
+			.forEach(key -> all.add(key.pipeline()));
+		OptionsRenderState fast = new OptionsRenderState();
+		fast.improvedTransparency = false;
+		fast.improvedFog = false;
+		fast.cloudStatus = CloudStatus.FAST;
+		RenderPipelines.dynamicPipelinesToPrecompile(new ShaderManager.PipelineCompilationContext(fast, true))
+			.forEach(key -> all.add(key.pipeline()));
+		for (DebugPrimitiveRenderPipelineVariant variant : List.of(DebugPrimitiveRenderPipelineVariant.POINTS,
+				DebugPrimitiveRenderPipelineVariant.QUADS, DebugPrimitiveRenderPipelineVariant.TRIANGLE_FAN)) {
+			all.add(RenderPipelines.debugPrimitive(new RenderPipelines.DebugPrimitiveParameters(variant, null)));
+		}
+		return new ArrayList<>(all);
 	}
 
 	static RenderPipeline gamePipeline(String name) {

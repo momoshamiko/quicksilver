@@ -15,7 +15,7 @@ import com.mojang.renderpearl.api.textures.FilterMode;
 import com.mojang.renderpearl.api.textures.GpuSampler;
 import com.mojang.renderpearl.api.textures.GpuTexture;
 import com.mojang.renderpearl.api.textures.GpuTextureView;
-import com.mojang.renderpearl.api.vertex.VertexFormat;
+import com.mojang.blaze3d.vertex.VertexFormat;
 import com.mojang.renderpearl.util.TextureViewAndSampler;
 import dev.mcms.metal.BackendPassHarness;
 import dev.mcms.metal.MetalBridge;
@@ -74,7 +74,7 @@ class AtlasSizeGpuTest {
 	private static final VertexFormat EXTENDED = TerrainVertexType.INSTANCE.getVertexFormat();
 	private static final PrologueFacts FACTS = new PrologueFacts(EngineSlots.PUSH_CONSTANTS, 0,
 		TerrainUniforms.GLOBALS_SLOT, 0, -1);
-	private static final String SOLID_TERRAIN = "sodium:pipeline/solid_terrain";
+	private static final String SOLID_TERRAIN = "sodium:pipeline/terrain_solid";
 	/** Sodium's solid terrain uniforms: the atlas, the lightmap and the globals. */
 	private static final List<UniformDescription> SODIUM_UNIFORMS = List.of(
 		new UniformDescription("u_BlockTex", UniformType.COMBINED_IMAGE_SAMPLER),

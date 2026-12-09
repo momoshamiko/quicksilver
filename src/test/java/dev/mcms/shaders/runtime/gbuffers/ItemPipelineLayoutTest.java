@@ -4,13 +4,14 @@ package dev.mcms.shaders.runtime.gbuffers;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
-import com.mojang.renderpearl.api.pipeline.RenderPipeline;
-import com.mojang.renderpearl.api.vertex.VertexFormat;
-import com.mojang.renderpearl.api.vertex.VertexFormatElement;
+import com.mojang.blaze3d.pipeline.RenderPipeline;
+import com.mojang.blaze3d.vertex.VertexFormat;
+import com.mojang.blaze3d.vertex.VertexFormatElement;
 import dev.mcms.glsl.msl.ProgramRequest;
 import java.util.ArrayList;
 import java.util.List;
-import net.minecraft.client.renderer.RenderPipelines;
+import net.minecraft.client.renderer.pipeline.RenderPipelines;
+import net.minecraft.client.renderer.pipeline.variant.ItemRenderPipelineVariant;
 import org.junit.jupiter.api.Test;
 
 /**
@@ -25,7 +26,7 @@ class ItemPipelineLayoutTest {
 	@Test
 	void everyItemLocationPipelineHasAnEngineLayout() {
 		List<RenderPipeline> items = new ArrayList<>();
-		for (RenderPipeline pipeline : RenderPipelines.requiredPipelines()) {
+		for (RenderPipeline pipeline : GbufferFixtures.gamePipelines()) {
 			if (GbufferMapping.locationOf(pipeline.getLocation().getPath()).startsWith("item_")) {
 				items.add(pipeline);
 			}
@@ -38,12 +39,12 @@ class ItemPipelineLayoutTest {
 
 	@Test
 	void theItemCutoutGlintVariantHasAnEngineLayout() {
-		assertLayout(RenderPipelines.ITEM_CUTOUT_GLINT);
+		assertLayout(RenderPipelines.item(new RenderPipelines.ItemParameters(ItemRenderPipelineVariant.CUTOUT_GLINT, null)));
 	}
 
 	@Test
 	void theItemTranslucentGlintSpecialVariantHasAnEngineLayout() {
-		assertLayout(RenderPipelines.ITEM_TRANSLUCENT_GLINT_SPECIAL);
+		assertLayout(RenderPipelines.item(new RenderPipelines.ItemParameters(ItemRenderPipelineVariant.TRANSLUCENT_GLINT_SPECIAL, null)));
 	}
 
 	private static void assertLayout(RenderPipeline pipeline) {

@@ -575,8 +575,8 @@ static bool mc_pixel_format_is_integer(MTLPixelFormat fmt) {
 	}
 }
 
-id<MTLRenderPipelineState> mc_pipeline_new(Ctx *ctx, id<MTLLibrary> vlib, const char *vname, id<MTLLibrary> flib, const char *fname,
-	const int *desc, char *err, int errCap) {
+id<MTLRenderPipelineState> mc_pipeline_new_stencil(Ctx *ctx, id<MTLLibrary> vlib, const char *vname, id<MTLLibrary> flib, const char *fname,
+	const int *desc, int stencilFormat, char *err, int errCap) {
 	if (!ctx || !vlib || !vname || !flib || !fname || !desc) {
 		if (err && errCap > 0) strlcpy(err, "invalid pipeline arguments", errCap);
 		return nil;
@@ -628,6 +628,7 @@ id<MTLRenderPipelineState> mc_pipeline_new(Ctx *ctx, id<MTLLibrary> vlib, const 
 				cd.alphaBlendOperation = (MTLBlendOperation) desc[i + 8];
 			}
 			pd.depthAttachmentPixelFormat = (MTLPixelFormat) desc[i++];
+			if (stencilFormat != 0) pd.stencilAttachmentPixelFormat = (MTLPixelFormat) stencilFormat;
 			pd.inputPrimitiveTopology = (MTLPrimitiveTopologyClass) desc[i++];
 			NSError *e = nil;
 			id<MTLRenderPipelineState> pso = tk([ctx->device newRenderPipelineStateWithDescriptor:pd error:&e], TK_PIPELINE, 0);
@@ -640,12 +641,42 @@ id<MTLRenderPipelineState> mc_pipeline_new(Ctx *ctx, id<MTLLibrary> vlib, const 
 	}
 }
 
+id<MTLRenderPipelineState> mc_pipeline_new(Ctx *ctx, id<MTLLibrary> vlib, const char *vname, id<MTLLibrary> flib, const char *fname,
+	const int *desc, char *err, int errCap) {
+	return mc_pipeline_new_stencil(ctx, vlib, vname, flib, fname, desc, 0, err, errCap);
+}
+
 id<MTLDepthStencilState> mc_depth_state_new(Ctx *ctx, int compare, int write) {
 	@autoreleasepool {
 		MTLDepthStencilDescriptor *d = [[MTLDepthStencilDescriptor new] autorelease];
 		d.depthCompareFunction = (MTLCompareFunction) compare;
 		d.depthWriteEnabled = write != 0;
 		if (write) d.label = @"w";  // (mc_r_pipeline marks the open encoder's depth written: mc_tl_restart)
+		return tk([ctx->device newDepthStencilStateWithDescriptor:d], TK_DEPTH, 0);
+	}
+}
+
+static MTLStencilDescriptor *makeStencilDesc(int compare, int fail, int depthFail, int pass, int readMask, int writeMask) {
+	MTLStencilDescriptor *s = [[MTLStencilDescriptor new] autorelease];
+	s.stencilCompareFunction = (MTLCompareFunction) compare;
+	s.stencilFailureOperation = (MTLStencilOperation) fail;
+	s.depthFailureOperation = (MTLStencilOperation) depthFail;
+	s.depthStencilPassOperation = (MTLStencilOperation) pass;
+	s.readMask = (uint32_t) (readMask & 0xFF);
+	s.writeMask = (uint32_t) (writeMask & 0xFF);
+	return s;
+}
+
+id<MTLDepthStencilState> mc_depth_state_stencil_new(Ctx *ctx, int compare, int write,
+	int frontCompare, int frontFail, int frontDepthFail, int frontPass, int frontReadMask, int frontWriteMask,
+	int backCompare, int backFail, int backDepthFail, int backPass, int backReadMask, int backWriteMask) {
+	@autoreleasepool {
+		MTLDepthStencilDescriptor *d = [[MTLDepthStencilDescriptor new] autorelease];
+		d.depthCompareFunction = (MTLCompareFunction) compare;
+		d.depthWriteEnabled = write != 0;
+		d.frontFaceStencil = makeStencilDesc(frontCompare, frontFail, frontDepthFail, frontPass, frontReadMask, frontWriteMask);
+		d.backFaceStencil = makeStencilDesc(backCompare, backFail, backDepthFail, backPass, backReadMask, backWriteMask);
+		if (write) d.label = @"w";
 		return tk([ctx->device newDepthStencilStateWithDescriptor:d], TK_DEPTH, 0);
 	}
 }
@@ -705,6 +736,7 @@ static void endBlit(Enc *enc) {
 }
 
 #define DEAD_DEPTH (1u << 8)
+#define DEAD_STENCIL (1u << 9)
 
 // Measurement (-Dmcms.metal.trace=N's frame only): every render encoder's attachments with their load action when it opens and
 // the store action endRender picks when it closes (MetalEncoder switches this on for the traced submit).
@@ -1026,6 +1058,7 @@ static void endRender(Enc *enc) {
 			? MTLStoreActionDontCare : MTLStoreActionStore atIndex:i];
 	}
 	if (enc->depth) [enc->render setDepthStoreAction:(enc->dead & DEAD_DEPTH) ? MTLStoreActionDontCare : MTLStoreActionStore];
+	if (enc->stencil) [enc->render setStencilStoreAction:(enc->dead & DEAD_STENCIL) ? MTLStoreActionDontCare : MTLStoreActionStore];
 	if (enc->renderGroup >= 0 && enc->renderGroup < 512 && enc->sampleInfo[enc->renderGroup][0]) {
 		size_t len = strlen(enc->sampleInfo[enc->renderGroup]);
 		snprintf(enc->sampleInfo[enc->renderGroup] + len, 48 - len, " S%d]", enc->colors[0] ? ((enc->dead & 1) ? 0 : 1) : 1);
@@ -1038,7 +1071,9 @@ static void endRender(Enc *enc) {
 	enc->dead = 0;
 }
 
-// The texture's contents are dead (a full clear is pending); if it's attached to the open encoder, don't store it.
+// The texture's colour or depth contents are dead (a full colour/depth clear is pending); if attached to the open encoder,
+// skip storing them. Never marks stencil dead: deferred clears cover colour and depth only, so a combined D32_FLOAT_S8_UINT
+// attachment must still store its stencil aspect when only depth is cleared.
 void mc_discard(Enc *enc, id<MTLTexture> texture) {
 	if (!enc->render) return;
 	for (int i = 0; i < enc->colorCount; i++) {
@@ -1495,8 +1530,10 @@ void mc_c_dispatch(Enc *enc, int gx, int gy, int gz, int lx, int ly, int lz) {
 	[computeEnc(enc) dispatchThreadgroups:MTLSizeMake(gx, gy, gz) threadsPerThreadgroup:MTLSizeMake(lx, ly, lz)];
 }
 
-static int sameTargets(Enc *enc, int count, id<MTLTexture> const *colors, const float *clears, id<MTLTexture> depth) {
-	if (!enc->render || count != enc->colorCount || depth != enc->depth) return 0;
+static int sameTargets(Enc *enc, int count, id<MTLTexture> const *colors, const float *clears, id<MTLTexture> depth, int depthLoad, id<MTLTexture> stencil, int stencilLoad) {
+	if (!enc->render || enc->dead || count != enc->colorCount || depth != enc->depth || stencil != enc->stencil) return 0;
+	if (depth && depthLoad == 2) return 0;
+	if (stencil && stencilLoad != 0) return 0;
 	for (int i = 0; i < count; i++) {
 		if (colors[i] != enc->colors[i] || clears[i * 5] != 0) return 0;
 	}
@@ -1559,9 +1596,10 @@ static void foldDepthClear(Enc *enc, float depthValue, int x, int y, int w, int 
 	Ctx *ctx = enc->ctx;
 	enc->tlDepthWritten = 1;
 	@autoreleasepool {
-		id<MTLRenderPipelineState> pso = cpuPass ? foldFind(enc) : nil;  // opt-in
+		id<MTLRenderPipelineState> pso = cpuPass && !enc->stencil ? foldFind(enc) : nil;  // opt-in
 		if (!pso) {
-		NSMutableString *key = [NSMutableString stringWithFormat:@"fold %lu", (unsigned long) enc->depth.pixelFormat];
+		NSMutableString *key = [NSMutableString stringWithFormat:@"fold %lu %lu", (unsigned long) enc->depth.pixelFormat,
+			(unsigned long) (enc->stencil ? enc->stencil.pixelFormat : 0)];
 		for (int i = 0; i < enc->colorCount; i++) [key appendFormat:@" %lu", (unsigned long) (enc->colors[i] ? enc->colors[i].pixelFormat : 0)];
 		pso = ctx->clearPipelines[(id) key];
 		if (!pso) {
@@ -1573,15 +1611,17 @@ static void foldDepthClear(Enc *enc, float depthValue, int x, int y, int w, int 
 				pd.colorAttachments[i].writeMask = MTLColorWriteMaskNone;
 			}
 			pd.depthAttachmentPixelFormat = enc->depth.pixelFormat;
+			if (enc->stencil) pd.stencilAttachmentPixelFormat = enc->stencil.pixelFormat;
 			pso = [ctx->device newRenderPipelineStateWithDescriptor:pd error:nil];
 			if (!pso) return;
 			ctx->clearPipelines[(id) key] = pso;
 			[pso release];
 		}
-		if (cpuPass) foldKeep(enc, pso);
+		if (cpuPass && !enc->stencil) foldKeep(enc, pso);
 		}
 		if (!pso) return;
 		struct { float color[4]; float depth; float pad[3]; } c = {{0}, depthValue, {0}};
+		[enc->render setViewport:(MTLViewport) {0, 0, enc->width, enc->height, 0, 1}];
 		[enc->render setRenderPipelineState:pso];
 		[enc->render setDepthStencilState:ctx->depthWrite];
 		[enc->render setCullMode:MTLCullModeNone];
@@ -1659,6 +1699,7 @@ int mc_tl_restart_ok(Enc *enc) {
 	if (enc->depth.pixelFormat != MTLPixelFormatDepth32Float) return 6;
 	if (enc->depth.storageMode == MTLStorageModeMemoryless || enc->depth.sampleCount != 1) return 7;
 	if (enc->dead) return 8;
+	if (enc->stencil) return 9;
 	return 0;
 }
 
@@ -1715,6 +1756,11 @@ static MTLRenderPassDescriptor *keptPass(Enc *enc, int count, id<MTLTexture> con
 		d.storeAction = MTLStoreActionDontCare;
 		d.clearDepth = 1.0;
 	}
+	MTLRenderPassStencilAttachmentDescriptor *st = rp.stencilAttachment;
+	st.texture = nil;
+	st.loadAction = MTLLoadActionDontCare;
+	st.storeAction = MTLStoreActionDontCare;
+	st.clearStencil = 0;
 	rp.renderTargetWidth = 0;
 	rp.renderTargetHeight = 0;
 	rp.defaultRasterSampleCount = 0;
@@ -1736,22 +1782,27 @@ static MTLRenderPassDescriptor *keptPass(Enc *enc, int count, id<MTLTexture> con
  * Bit 16 (added 2026-11-14 for the draw log): the call ended an open render encoder first (a new encoder begins); the
  * mode is in bits 0 and 1 as above.
  */
-int mc_render_begin(Enc *enc, int count, id<MTLTexture> const *colors, const float *clears,
-	id<MTLTexture> depth, int clearDepth, float depthValue, int width, int height) {
+int mc_render_begin_full(Enc *enc, int count, id<MTLTexture> const *colors, const float *clears,
+	id<MTLTexture> depth, int depthLoad, float depthValue,
+	id<MTLTexture> stencil, int stencilLoad, int stencilValue, int width, int height) {
 	if (count < 0) count = 0;
 	if (count > MAX_COLORS) count = MAX_COLORS;
 	if (count > 0 && !colors) count = 0;
 	endBlit(enc);
-	if (sameTargets(enc, count, colors, clears, depth)) {
-		if (!clearDepth || !depth) return 1;
-		foldDepthClear(enc, depthValue, 0, 0, width, height);
-		return 2;
+	if (sameTargets(enc, count, colors, clears, depth, depthLoad, stencil, stencilLoad)) {
+		[enc->render setViewport:(MTLViewport) {0, 0, enc->width, enc->height, 0, 1}];
+		if (depthLoad != 1 || !depth) return 1;
+		if (!stencil) {
+			foldDepthClear(enc, depthValue, 0, 0, width, height);
+			return 2;
+		}
 	}
 	int endedOpen = enc->render != nil;
 	endRender(enc);
 	enc->colorCount = count;
 	if (count > 0) memcpy(enc->colors, colors, sizeof(id) * (size_t) count);
 	enc->depth = depth;
+	enc->stencil = stencil;
 	@autoreleasepool {
 		MTLRenderPassDescriptor *rp = cpuPass ? keptPass(enc, count, colors, depth) : [MTLRenderPassDescriptor renderPassDescriptor];  // opt-in
 		int hasColor = 0;
@@ -1769,13 +1820,19 @@ int mc_render_begin(Enc *enc, int count, id<MTLTexture> const *colors, const flo
 		}
 		if (depth) {
 			rp.depthAttachment.texture = depth;
-			rp.depthAttachment.loadAction = clearDepth ? MTLLoadActionClear : MTLLoadActionLoad;
+			rp.depthAttachment.loadAction = depthLoad == 2 ? MTLLoadActionDontCare : depthLoad == 1 ? MTLLoadActionClear : MTLLoadActionLoad;
 			// 2026-11-15 (E6, Metal API validation): the clear value only when the pass clears; a loading pass keeps the default 1.0,
 			// since the validation layer refuses a descriptor whose clear depth is outside [0, 1] (the engine's phase split sent NaN).
-			rp.depthAttachment.clearDepth = clearDepth ? depthValue : 1.0;
+			rp.depthAttachment.clearDepth = depthLoad == 1 ? depthValue : 1.0;
 			rp.depthAttachment.storeAction = MTLStoreActionUnknown;
 		}
-		if (!hasColor && !depth) {
+		if (stencil) {
+			rp.stencilAttachment.texture = stencil;
+			rp.stencilAttachment.loadAction = stencilLoad == 2 ? MTLLoadActionDontCare : stencilLoad == 1 ? MTLLoadActionClear : MTLLoadActionLoad;
+			rp.stencilAttachment.clearStencil = (uint32_t) (stencilValue & 0xFF);
+			rp.stencilAttachment.storeAction = MTLStoreActionUnknown;
+		}
+		if (!hasColor && !depth && !stencil) {
 			rp.renderTargetWidth = width > 0 ? (NSUInteger) width : 1;
 			rp.renderTargetHeight = height > 0 ? (NSUInteger) height : 1;
 			rp.defaultRasterSampleCount = 1;
@@ -1786,6 +1843,32 @@ int mc_render_begin(Enc *enc, int count, id<MTLTexture> const *colors, const flo
 		if (cpuPass && enc->samples) enc->cpuPassSampled = 1;
 	}
 	return endedOpen ? 16 : 0;
+}
+
+int mc_render_begin(Enc *enc, int count, id<MTLTexture> const *colors, const float *clears,
+	id<MTLTexture> depth, int clearDepth, float depthValue, int width, int height) {
+	return mc_render_begin_full(enc, count, colors, clears, depth, clearDepth ? 1 : 0, depthValue, nil, 0, 0, width, height);
+}
+
+void mc_clear_stencil(Enc *enc, id<MTLTexture> stencil, int value) {
+	if (!enc || !stencil) return;
+	endBlit(enc);
+	endRender(enc);
+	@autoreleasepool {
+		MTLRenderPassDescriptor *rp = [MTLRenderPassDescriptor renderPassDescriptor];
+		MTLPixelFormat fmt = stencil.pixelFormat;
+		if (fmt == MTLPixelFormatDepth32Float_Stencil8) {
+			rp.depthAttachment.texture = stencil;
+			rp.depthAttachment.loadAction = MTLLoadActionLoad;
+			rp.depthAttachment.storeAction = MTLStoreActionStore;
+		}
+		rp.stencilAttachment.texture = stencil;
+		rp.stencilAttachment.loadAction = MTLLoadActionClear;
+		rp.stencilAttachment.clearStencil = (uint32_t) (value & 0xFF);
+		rp.stencilAttachment.storeAction = MTLStoreActionStore;
+		id<MTLRenderCommandEncoder> re = [cmd(enc) renderCommandEncoderWithDescriptor:rp];
+		[re endEncoding];
+	}
 }
 
 // 2026-11-14 (draw dumps, DrawLog): one property of a texture for the picture dumps: 0 width, 1 height, 2 the MTLPixelFormat.
@@ -1806,6 +1889,7 @@ int mc_dump_readback(Enc *enc, id<MTLTexture> tex, int width, int height, int by
 	id<MTLTexture> colors[8];
 	for (int i = 0; i < colorCount; i++) colors[i] = enc->colors[i];
 	id<MTLTexture> depthTex = enc->depth;
+	id<MTLTexture> stencilTex = enc->stencil;
 	int rw = enc->width, rh = enc->height;
 	endBlit(enc);
 	endRender(enc);
@@ -1838,7 +1922,12 @@ int mc_dump_readback(Enc *enc, id<MTLTexture> tex, int width, int height, int by
 				rp.depthAttachment.loadAction = MTLLoadActionLoad;
 				rp.depthAttachment.storeAction = MTLStoreActionUnknown;
 			}
-			if (colorCount == 0 && !depthTex) {
+			if (stencilTex) {
+				rp.stencilAttachment.texture = stencilTex;
+				rp.stencilAttachment.loadAction = MTLLoadActionLoad;
+				rp.stencilAttachment.storeAction = MTLStoreActionUnknown;
+			}
+			if (colorCount == 0 && !depthTex && !stencilTex) {
 				rp.renderTargetWidth = rw;
 				rp.renderTargetHeight = rh;
 				rp.defaultRasterSampleCount = 1;
@@ -2035,6 +2124,16 @@ static MTLScissorRect clampScissor(int x, int y, int w, int h, int maxW, int max
 void mc_r_scissor(Enc *enc, int x, int y, int w, int h) {
 	if (!enc->render) return;
 	[enc->render setScissorRect:clampScissor(x, y, w, h, enc->width, enc->height)];
+}
+
+void mc_r_viewport(Enc *enc, int x, int y, int w, int h) {
+	if (!enc->render || w <= 0 || h <= 0) return;
+	[enc->render setViewport:(MTLViewport) {(double) x, (double) y, (double) w, (double) h, 0.0, 1.0}];
+}
+
+void mc_r_stencil_ref(Enc *enc, int frontRef, int backRef) {
+	if (!enc->render) return;
+	[enc->render setStencilFrontReferenceValue:(uint32_t) (frontRef & 0xFF) backReferenceValue:(uint32_t) (backRef & 0xFF)];
 }
 
 // A buffer the vertex stage reaches through a GPU address stored in another buffer (bindless) must be made resident.

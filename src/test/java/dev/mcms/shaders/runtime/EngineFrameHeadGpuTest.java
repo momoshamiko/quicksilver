@@ -29,6 +29,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.Optional;
 import java.util.OptionalDouble;
+import net.minecraft.client.renderer.RenderPassLayouts;
 import java.util.Properties;
 import org.jspecify.annotations.Nullable;
 import org.junit.jupiter.api.Tag;
@@ -227,8 +228,8 @@ class EngineFrameHeadGpuTest {
 				assertEquals(List.of("begin:0", "clearImages"), ops.log, "the shadow hook runs the head");
 				ops.log.clear();
 				CommandEncoder commands = device.createCommandEncoder();
-				RenderPass leaked = commands.createRenderPass(() -> "clear hook: open pass", view, Optional.empty(), null,
-					OptionalDouble.empty());
+				RenderPass leaked = commands.createRenderPass(() -> "clear hook: open pass", RenderPassLayouts.COLOR_ONLY, view,
+					Optional.empty(), null, OptionalDouble.empty());
 				try {
 					assertTrue(MetalBridge.inRenderPass(backendEncoder(device)), "the pass is open on the engine's encoder");
 					engine.clearHook();  // returns early: a render pass is open, so the frame's clears are skipped

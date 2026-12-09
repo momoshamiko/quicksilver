@@ -143,7 +143,7 @@ final class EngineRedirectorCameraEffectsTest {
 
 	private static void assertRedirected(EngineRedirector redirector, CommandEncoderBackend encoder, long ctx, String label) {
 		RenderPassDescriptor descriptor = BackendPassHarness.passDescriptor(encoder, ctx, label, W, H);
-		long viewHandle = MetalBridge.viewHandle(descriptor.colorAttachments().get(0).textureView());
+		long viewHandle = MetalBridge.viewHandle(descriptor.attachments().get(0).textureView());
 		redirector.mainColour(viewHandle);
 		assertNotNull(redirector.redirect(descriptor), "expected redirect for pass " + label);
 	}

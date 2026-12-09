@@ -1,14 +1,14 @@
 // Quicksilver: original code (ADR 0006), Apache-2.0.
 package dev.mcms.shaders.runtime.gbuffers;
 
+import com.mojang.blaze3d.pipeline.RenderPipeline;
+import com.mojang.blaze3d.vertex.VertexFormat;
 import com.mojang.renderpearl.api.GpuFormat;
 import com.mojang.renderpearl.api.pipeline.BlendFunction;
 import com.mojang.renderpearl.api.pipeline.ColorTargetState;
 import com.mojang.renderpearl.api.pipeline.CompareOp;
 import com.mojang.renderpearl.api.pipeline.DepthStencilState;
 import com.mojang.renderpearl.api.pipeline.PrimitiveTopology;
-import com.mojang.renderpearl.api.pipeline.RenderPipeline;
-import com.mojang.renderpearl.api.vertex.VertexFormat;
 import dev.mcms.shaders.runtime.distant.DistantHorizonsRuntime;
 import dev.mcms.shaders.runtime.distant.DistantVertices;
 import java.util.ArrayList;
@@ -132,7 +132,7 @@ public final class DistantPipelines {
 			.withDepthStencilState(new DepthStencilState(CompareOp.GREATER_THAN, true, 0f, 0f))
 			.withPrimitiveTopology(PrimitiveTopology.TRIANGLES)
 			.withVertexBinding(0, format)
-			.withColorTargetState(new ColorTargetState(Optional.of(BlendFunction.TRANSLUCENT), GpuFormat.RGBA8_UNORM, -1))
+			.withColorTargetState(new ColorTargetState(Optional.of(BlendFunction.TRANSLUCENT), -1))
 			.build());
 		return out;
 	}

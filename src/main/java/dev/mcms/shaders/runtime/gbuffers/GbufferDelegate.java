@@ -1077,7 +1077,7 @@ public final class GbufferDelegate implements PassDelegate {
 	 */
 	int @Nullable [] bindGame(long enc, Resolved resolved, GbufferPlans.GameVariant gv, @Nullable Object backend,
 			List<String> uniforms) {
-		Object source = gv.ownPipeline() ? backend : gv.copy();
+		Object source = gv.ownPipeline() ? backend : gv.copy(this.hasDepth);
 		long pso = source == null ? 0 : MetalBridge.pipelineVariant(source, this.hasDepth);
 		this.pack = null;
 		this.game = null;

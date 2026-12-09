@@ -6,7 +6,6 @@ import com.mojang.renderpearl.api.buffers.GpuBufferSlice;
 import dev.mcms.shaders.runtime.Engine;
 import net.minecraft.client.renderer.LevelRenderer;
 import net.minecraft.client.renderer.state.level.CameraRenderState;
-import org.joml.Vector4f;
 import org.spongepowered.asm.mixin.Mixin;
 import org.spongepowered.asm.mixin.injection.At;
 import org.spongepowered.asm.mixin.injection.Inject;
@@ -32,11 +31,11 @@ import org.spongepowered.asm.mixin.injection.callback.CallbackInfo;
 @Mixin(LevelRenderer.class)
 abstract class EngineShadowFrameMixin {
 
-	@Inject(method = "render(Lcom/mojang/blaze3d/resource/GraphicsResourceAllocator;ZLnet/minecraft/client/renderer/state/level/CameraRenderState;Lcom/mojang/renderpearl/api/buffers/GpuBufferSlice;Lorg/joml/Vector4f;ZZ)V",
+	@Inject(method = "render(Lcom/mojang/blaze3d/resource/GraphicsResourceAllocator;ZLnet/minecraft/client/renderer/state/level/CameraRenderState;Lcom/mojang/renderpearl/api/buffers/GpuBufferSlice;Z)V",
 		at = @At(value = "INVOKE", target = "Lnet/minecraft/client/renderer/LevelRenderer;submitFeatures(Lnet/minecraft/client/renderer/state/level/LevelRenderState;Lnet/minecraft/client/renderer/SubmitNodeCollector;Z)V",
 			shift = At.Shift.BEFORE))
 	private void mcms$shadowFrame(GraphicsResourceAllocator allocator, boolean a, CameraRenderState camera,
-			GpuBufferSlice slice, Vector4f clearColor, boolean b, boolean c, CallbackInfo ci) {
+			GpuBufferSlice slice, boolean renderAlwaysOnTop, CallbackInfo ci) {
 		Engine.get().shadowFrameHook(camera);
 	}
 }

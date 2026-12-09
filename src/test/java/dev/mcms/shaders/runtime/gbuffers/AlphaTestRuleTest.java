@@ -5,7 +5,7 @@ import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
-import com.mojang.renderpearl.api.pipeline.RenderPipeline;
+import com.mojang.blaze3d.pipeline.RenderPipeline;
 import dev.mcms.shaders.pack.PackModel;
 import dev.mcms.shaders.pack.PackSource;
 import dev.mcms.shaders.pack.ResolvedProgram;
@@ -92,16 +92,16 @@ final class AlphaTestRuleTest {
 	void theGamePipelineNamesItsOwnCut() {
 		// The rule's second source, read from the game's own pipelines: ALPHA_CUTOUT on the cutout and translucent
 		// terrain, no cut on the solid one.
-		assertTrue(GbufferPlans.gameCuts(GbufferFixtures.gamePipeline("minecraft:pipeline/cutout_terrain")),
+		assertTrue(GbufferPlans.gameCuts(GbufferFixtures.gamePipeline("minecraft:pipeline/terrain_cutout")),
 			"cutout terrain names ALPHA_CUTOUT");
-		assertTrue(GbufferPlans.gameCuts(GbufferFixtures.gamePipeline("minecraft:pipeline/translucent_terrain")),
+		assertTrue(GbufferPlans.gameCuts(GbufferFixtures.gamePipeline("minecraft:pipeline/terrain_translucent")),
 			"translucent terrain names ALPHA_CUTOUT");
-		assertFalse(GbufferPlans.gameCuts(GbufferFixtures.gamePipeline("minecraft:pipeline/solid_terrain")),
+		assertFalse(GbufferPlans.gameCuts(GbufferFixtures.gamePipeline("minecraft:pipeline/terrain_solid")),
 			"solid terrain names no cut: no ALPHA_CUTOUT, no fixed cut");
 		// The fixed-cut half: these shaders cut without the define ({@link GbufferPlans} FIXED_CUTOUTS).
-		assertEquals(0.1f, GbufferPlans.gameCut(GbufferFixtures.gamePipeline("minecraft:pipeline/opaque_particle")),
+		assertEquals(0.1f, GbufferPlans.gameCut(GbufferFixtures.gamePipeline("minecraft:pipeline/particles_opaque")),
 			"the particle shader's fixed cut");
-		assertEquals(0.1f, GbufferPlans.gameCut(GbufferFixtures.gamePipeline("minecraft:pipeline/text")),
+		assertEquals(0.1f, GbufferPlans.gameCut(GbufferFixtures.gamePipeline("minecraft:pipeline/text_world")),
 			"the text shader's fixed cut");
 		// And the sources with neither: Distant Horizons' two pipelines and the clouds.
 		List<RenderPipeline> dh = DistantPipelines.pipelines();
@@ -127,7 +127,7 @@ final class AlphaTestRuleTest {
 		for (RenderPipeline pipeline : DistantPipelines.pipelines()) {
 			assertTrue(GbufferPlans.plannedTerrain(pipeline), pipeline.getLocation() + " is planned terrain");
 		}
-		assertFalse(GbufferPlans.plannedTerrain(GbufferFixtures.gamePipeline("minecraft:pipeline/solid_terrain")),
+		assertFalse(GbufferPlans.plannedTerrain(GbufferFixtures.gamePipeline("minecraft:pipeline/terrain_solid")),
 			"the game's own solid terrain is no planned terrain");
 		assertFalse(GbufferPlans.plannedTerrain(GbufferFixtures.gamePipeline("minecraft:pipeline/entity_solid")),
 			"the game's own entity pipeline is no planned terrain");
@@ -136,7 +136,7 @@ final class AlphaTestRuleTest {
 		// And the one no-test case on a real pipeline: Sodium's solid terrain names no cut, so the rule leaves the test out.
 		RenderPipeline sodiumSolid = GbufferPlans.sodiumTerrainPipelines(GbufferFixtures.gamePipelines(),
 			TerrainVertexType.INSTANCE.getVertexFormat()).stream()
-			.filter(p -> p.getLocation().toString().equals("sodium:pipeline/solid_terrain")).findFirst().orElseThrow();
+			.filter(p -> p.getLocation().toString().equals("sodium:pipeline/terrain_solid")).findFirst().orElseThrow();
 		assertFalse(GbufferPlans.gameCuts(sodiumSolid), "Sodium's solid terrain names no cut");
 		assertFalse(GbufferPlans.hasAlphaTest(null, GbufferPlans.gameCuts(sodiumSolid),
 			GbufferPlans.plannedTerrain(sodiumSolid), true, false),

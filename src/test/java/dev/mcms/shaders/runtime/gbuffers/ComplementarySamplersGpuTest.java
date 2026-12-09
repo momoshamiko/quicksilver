@@ -60,7 +60,7 @@ class ComplementarySamplersGpuTest {
 	private static final int[] ATLAS_TEXEL = {64, 128, 192, 255};
 
 	/** Sodium's extended terrain format: the set's plans key Sodium's solid terrain pipeline by it (the sampler test's rule). */
-	private static final com.mojang.renderpearl.api.vertex.VertexFormat EXTENDED = TerrainVertexType.INSTANCE.getVertexFormat();
+	private static final com.mojang.blaze3d.vertex.VertexFormat EXTENDED = TerrainVertexType.INSTANCE.getVertexFormat();
 	private static final PrologueFacts FACTS = new PrologueFacts(EngineSlots.PUSH_CONSTANTS, 0,
 		TerrainUniforms.GLOBALS_SLOT, 0, -1);
 
@@ -98,7 +98,7 @@ class ComplementarySamplersGpuTest {
 				assertTrue(targets.create(), "the device must create the targets");
 				GbufferPlans plans = set.plans();
 				assertNotNull(plans, "the set must carry its gbuffers plans");
-				GbufferPlans.Plan plan = plans.planOf("sodium:pipeline/solid_terrain");
+				GbufferPlans.Plan plan = plans.planOf("sodium:pipeline/terrain_solid");
 				assertNotNull(plan, "Sodium's solid terrain pipeline must have a plan");
 				GbufferPlans.Variant variant = plan.variant(PassKind.GBUFFERS, GbufferPhase.OPAQUE);
 				assertTrue(variant instanceof GbufferPlans.PackVariant, "solid terrain must draw through Complementary's gbuffers_terrain");
@@ -131,7 +131,7 @@ class ComplementarySamplersGpuTest {
 					new UniformDescription("u_BlockTex", UniformType.COMBINED_IMAGE_SAMPLER),
 					new UniformDescription("u_LightTex", UniformType.COMBINED_IMAGE_SAMPLER),
 					new UniformDescription("u_Globals", UniformType.UNIFORM_BUFFER));
-				int[] slots = delegate.select(enc, "sodium:pipeline/solid_terrain", null, null, sodiumUniforms);
+				int[] slots = delegate.select(enc, "sodium:pipeline/terrain_solid", null, null, sodiumUniforms);
 				assertNotNull(slots, "the terrain pipeline must not be dropped");
 
 				// tex: the game's atlas, bound the way MetalRenderPass binds it (texture and sampler slots).
