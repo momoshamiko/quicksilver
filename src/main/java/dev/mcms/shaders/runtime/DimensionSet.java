@@ -787,6 +787,51 @@ public record DimensionSet(DimensionPrograms dimension, List<CompiledProgram> pa
 		}
 	}
 
+	/**
+	 * Whether any built program or compute kernel of this set samples {@code depthtex<depthIndex>} (ADR 0014 F3).
+	 * Inspects every built full-screen, setup, begin, and shadowcomp pass/kernel reflection in {@link #passes} plus
+	 * {@link GbufferPlans#readsDepth(int)} when built gbuffers plans are present ({@code plans != null && plans.stats() != null}).
+	 * For synthetic/test sets without built gbuffers plans, falls back conservatively to scanning gbuffers/shadow/distant
+	 * stage source text.
+	 */
+	public boolean readsDepth(int depthIndex) {
+		if (depthIndex < 0 || depthIndex >= Targets.DEPTH_TARGETS) {
+			return false;
+		}
+		String name = "depthtex" + depthIndex;
+		for (CompiledProgram pass : this.passes) {
+			for (ProgramTranslation.Reflection.ResourceUse texture : pass.reflection().textures()) {
+				if (name.equals(texture.name())) {
+					return true;
+				}
+			}
+			for (ComputeKernel kernel : pass.kernels()) {
+				for (ProgramTranslation.Reflection.ResourceUse texture : kernel.textures()) {
+					if (name.equals(texture.name())) {
+						return true;
+					}
+				}
+			}
+		}
+		if (this.plans != null && this.plans.stats() != null) {
+			return this.plans.readsDepth(depthIndex);
+		}
+		java.util.regex.Pattern use = java.util.regex.Pattern.compile("\\b" + name + "\\b");
+		for (ResolvedProgram program : this.dimension.programs()) {
+			Phase phase = program.definition().phase();
+			if (phase != Phase.SHADOW && phase != Phase.OPAQUE && phase != Phase.TRANSLUCENT
+					&& phase != Phase.DISTANT_HORIZONS) {
+				continue;
+			}
+			for (StageFile file : program.stages()) {
+				if (use.matcher(file.text()).find()) {
+					return true;
+				}
+			}
+		}
+		return false;
+	}
+
 	/** The {@code noiseTextureResolution} constant of the first running program that sets it (the documented default 256). */
 	public int noiseResolution() {
 		for (CompiledProgram pass : this.passes) {

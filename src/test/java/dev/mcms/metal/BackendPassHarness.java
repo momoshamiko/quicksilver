@@ -81,6 +81,11 @@ public final class BackendPassHarness {
 		return MetalPipeline.detached(name, uniforms);
 	}
 
+	public static BackendRenderPipeline detachedPipeline(String name, List<UniformDescription> uniforms,
+			int... vertexStrides) {
+		return MetalPipeline.detached(name, uniforms, vertexStrides);
+	}
+
 	/**
 	 * A real frontend {@code GpuDevice} on the Metal backend (its own context, no window): for tests that drive the
 	 * game's own render classes — {@code RenderSystem.initRenderer}, the staged vertex buffers — which reach the GPU

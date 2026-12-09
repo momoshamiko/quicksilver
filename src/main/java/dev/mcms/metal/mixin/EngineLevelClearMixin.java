@@ -34,6 +34,11 @@ abstract class EngineLevelClearMixin {
 	@Final
 	private OptionsRenderState optionsRenderState;
 
+	@Shadow
+	private boolean shouldRenderSky() {
+		throw new AssertionError();
+	}
+
 	@Inject(method = "render(Lcom/mojang/blaze3d/resource/GraphicsResourceAllocator;ZLnet/minecraft/client/renderer/state/level/CameraRenderState;Lcom/mojang/renderpearl/api/buffers/GpuBufferSlice;Z)V",
 		at = @At("HEAD"))
 	private void mcms$disableImprovedFogWhileActive(CallbackInfo ci) {
@@ -44,6 +49,6 @@ abstract class EngineLevelClearMixin {
 
 	@Inject(method = "lambda$addMainPass$0", at = @At("HEAD"))
 	private void mcms$engineClear(CallbackInfo ci) {
-		Engine.get().clearHook();
+		Engine.get().clearHook(!this.optionsRenderState.improvedFog && this.shouldRenderSky());
 	}
 }

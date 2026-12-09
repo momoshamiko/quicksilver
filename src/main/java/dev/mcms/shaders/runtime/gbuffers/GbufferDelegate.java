@@ -281,6 +281,11 @@ public final class GbufferDelegate implements PassDelegate {
 	private static final String SODIUM_ATLAS = "u_BlockTex", SODIUM_LIGHTMAP = "u_LightTex";
 	/** The game's overlay sampler (the entity overlay texture), served to a program's {@code entityColor} input. */
 	private static final String GAME_OVERLAY = "Sampler1";
+	/** The game's glint foil sampler on combined entity/item+glint pipelines (MC 26.4). */
+	private static final String GAME_GLINT = "GlintSampler";
+	/** The game's Globals UBO ({@code ivec3 CameraBlockPos} at 0..11, {@code float GlintAlpha} at byte offset 12). */
+	private static final String GLOBALS = "Globals";
+	private static final int GLOBALS_GLINT_ALPHA = 12;
 	/** The game's transform block (ModelViewMat is its first member, at offset 0). */
 	private static final String TRANSFORMS = "DynamicTransforms";
 	/** The game's projection block, which a game-pipeline variant is served the engine's projection through. */
@@ -402,6 +407,23 @@ public final class GbufferDelegate implements PassDelegate {
 	/** The game's ModelViewMat address for the current draw (the DynamicTransforms slice); valid when transformsSeen. */
 	private long modelViewAddress;
 	private boolean transformsSeen;
+	/** Resolved pipeline metadata for the currently selected pipeline (used for group switches in {@link #afterDraw}). */
+	private @Nullable Resolved currentResolved;
+	/** Whether the currently selected pack pipeline declared a game atlas uniform. */
+	private boolean baseHasGameAtlas;
+	/** Observed game overlay and lightmap bindings on the current pipeline, restored after combined-glint replay. */
+	private long overlayTexture;
+	private long lightmapTexture, lightmapSampler;
+	/** Observed GlintSampler binding on the current combined-glint pipeline (0/null until bound). */
+	private long glintTexture, glintSampler;
+	private @Nullable GpuTextureView glintView;
+	/** Observed Globals UBO CPU address (valid when globalsSeen). */
+	private long globalsAddress;
+	private boolean globalsSeen;
+	/** True while {@link #afterDraw} has switched the encoder to the companion glint overlay for replay. */
+	private boolean glintPassActive;
+	/** The attachment group open before the glint overlay ran, restored on the second {@link #afterDraw} call. */
+	private int baseGroupBeforeGlint;
 	/** The clouds draws' game bindings, read by the clouds prologue (null while the pass set none): the buffers and the
 	 * offsets the pass bound them at (the frontend always hands the backend a slice: a whole {@code GpuBuffer} becomes
 	 * {@code GpuBuffer.slice()} before the backend sees it, javap 2026-11-14: FrontendRenderPass.setUniform). */
@@ -723,6 +745,7 @@ public final class GbufferDelegate implements PassDelegate {
 		this.hasDepth = hasDepth;
 		this.splitter = splitter;
 		this.openGroup = 0;
+		resetGlintState();
 		if (DrawLog.on()) {
 			logPass(hasDepth);
 		}
@@ -738,6 +761,19 @@ public final class GbufferDelegate implements PassDelegate {
 		this.hasDepth = hasDepth;
 		this.splitter = splitter;
 		this.openGroup = 0;
+		resetGlintState();
+	}
+
+	private void resetGlintState() {
+		this.glintPassActive = false;
+		this.glintView = null;
+		this.glintTexture = 0;
+		this.glintSampler = 0;
+		this.globalsSeen = false;
+		this.globalsAddress = 0;
+		this.overlayTexture = 0;
+		this.lightmapTexture = 0;
+		this.lightmapSampler = 0;
 	}
 
 	@Override
@@ -791,6 +827,7 @@ public final class GbufferDelegate implements PassDelegate {
 	 */
 	int @Nullable [] select(long enc, Resolved resolved, @Nullable Object backend,
 			List<BindGroupLayout.UniformDescription> uniforms) {
+		this.currentResolved = resolved;
 		this.drawStride = resolved.strides != null && resolved.strides.length > 0 ? resolved.strides[0] : -1;
 		GbufferPlans.Plan plan = resolved.plan;
 		this.logPipeline = resolved.name == null ? "?" : resolved.name;
@@ -800,6 +837,9 @@ public final class GbufferDelegate implements PassDelegate {
 		// a draw reads is the one this pipeline's own uniform binds: a pipeline with no atlas uniform reads (0, 0), not the view
 		// of the draw before it.
 		this.atlasView = null;
+		this.atlasTexture = 0;
+		this.atlasSampler = 0;
+		resetGlintState();
 		if (DrawLog.on()) {
 			java.util.Arrays.fill(this.logSlotHandle, 0);
 		}
@@ -990,14 +1030,7 @@ public final class GbufferDelegate implements PassDelegate {
 		noteUnbound(pv);
 		this.game = null;
 		this.transformsSeen = false;
-		GbufferPlans.DepthBinding depth = pv.depth(this.reversed);
-		this.packDepth = depth;
-		// The translated program's epilogue flips y (ProgramEmitter's vertex epilogue), which mirrors GL's
-		// counter-clockwise front faces into the encoder's clockwise ones (mcmetal.m's openRender sets that winding
-		// for the same reason): the pack bind takes clockwise front faces (back-face culling then culls GL's back
-		// faces), and the game bind keeps clockwise too — no bind leaves a foreign winding behind.
-		MetalBridge.renderPipeline(enc, pv.pipeline(this.hasDepth), depth.state(), pv.cull(), pv.wireframe(),
-			depth.biasConstant(), depth.biasSlope(), pv.primitive(), false);
+		this.packDepth = bindPackPipeline(enc, pv);
 		int count = uniforms.size();
 		ensureSlots(count);
 		boolean gameAtlas = false, gameLightmap = false, gameOverlay = false;
@@ -1025,6 +1058,7 @@ public final class GbufferDelegate implements PassDelegate {
 			this.vertexSamplerSlots[i] = packName == null ? -1 : samplerSlot(pv, packName, Stage.VERTEX);
 			this.fragmentSamplerSlots[i] = packName == null ? -1 : samplerSlot(pv, packName, Stage.FRAGMENT);
 		}
+		this.baseHasGameAtlas = gameAtlas;
 		// A game pipeline with no atlas or lightmap of its own (26.3's sky and clouds): the program's names read white, as in
 		// Iris (measured, mcms-untextured, 2026-11-15), with a sampler bound. Before, they read whatever an earlier draw had
 		// bound, or nothing at a pass's first draw (Metal API validation: "missing Sampler binding"); Complementary's
@@ -1047,6 +1081,55 @@ public final class GbufferDelegate implements PassDelegate {
 			return dropped();
 		}
 		return this.slots;
+	}
+
+	/** Binds a pack variant's Metal PSO, depth state, culling, wireframe mode and primitive topology. */
+	private GbufferPlans.DepthBinding bindPackPipeline(long enc, GbufferPlans.PackVariant pv) {
+		GbufferPlans.DepthBinding depth = pv.depth(this.reversed);
+		// The translated program's epilogue flips y (ProgramEmitter's vertex epilogue), which mirrors GL's
+		// counter-clockwise front faces into the encoder's clockwise ones (mcmetal.m's openRender sets that winding
+		// for the same reason): the pack bind takes clockwise front faces (back-face culling then culls GL's back
+		// faces), and the game bind keeps clockwise too — no bind leaves a foreign winding behind.
+		MetalBridge.renderPipeline(enc, pv.pipeline(this.hasDepth), depth.state(), pv.cull(), pv.wireframe(),
+			depth.biasConstant(), depth.biasSlope(), pv.primitive(), false);
+		return depth;
+	}
+
+	/** Binds a texture and sampler to every game-bound atlas sampler slot of {@code pv}. */
+	private static void bindAtlasSlots(long enc, GbufferPlans.PackVariant pv, long texture, long sampler) {
+		if (texture == 0 || sampler == 0) {
+			return;
+		}
+		for (int i = 0; i < pv.textures().size(); i++) {
+			ProgramRequest.TextureBinding tb = pv.textures().get(i);
+			if (SamplerSources.of(tb.name()) == SamplerSources.Source.ATLAS && tb.samplerSlot() >= 0) {
+				MetalBridge.renderTextureSlots(enc, tb.slot(), texture, sampler,
+					pv.reflection().samplerSlot(tb.name(), Stage.VERTEX),
+					pv.reflection().samplerSlot(tb.name(), Stage.FRAGMENT));
+			}
+		}
+	}
+
+	/** Binds the observed game lightmap and overlay textures (or untextured fallbacks) to {@code pv}'s slots. */
+	private void bindLightmapAndOverlay(long enc, GbufferPlans.PackVariant pv) {
+		if (gameBound(pv, PACK_LIGHTMAP)) {
+			int slot = textureSlot(pv, PACK_LIGHTMAP);
+			if (slot >= 0) {
+				if (this.lightmapTexture != 0 && this.lightmapSampler != 0) {
+					MetalBridge.renderTextureSlots(enc, slot, this.lightmapTexture, this.lightmapSampler,
+						samplerSlot(pv, PACK_LIGHTMAP, Stage.VERTEX), samplerSlot(pv, PACK_LIGHTMAP, Stage.FRAGMENT));
+				} else {
+					bindUntextured(enc, pv, PACK_LIGHTMAP);
+				}
+			}
+		}
+		if (pv.overlaySlot() >= 0) {
+			if (this.overlayTexture != 0) {
+				MetalBridge.renderTexture(enc, pv.overlaySlot(), this.overlayTexture);
+			} else if (this.bindings.untexturedTexture() != 0) {
+				MetalBridge.renderTexture(enc, pv.overlaySlot(), this.bindings.untexturedTexture());
+			}
+		}
 	}
 
 	/** Binds the engine's white texture and its sampler at a program name's texture and sampler slots (when the engine has them). */
@@ -1166,7 +1249,7 @@ public final class GbufferDelegate implements PassDelegate {
 			int id = ids[i];
 			long handle = id < 0 ? 0L : this.bindings.customHandle(id);
 			if (handle == 0) {
-				handle = packTexture(texture.name(), false);
+				handle = packTexture(pv.program(), texture.name(), false);
 			}
 			if (handle == 0 && isGameName(texture.name())) {
 				handle = gameFallback(texture.name());
@@ -1236,10 +1319,10 @@ public final class GbufferDelegate implements PassDelegate {
 	}
 
 	/** The texture a pack program's name reads from an engine source (SamplerSources); 0 when the engine binds none. */
-	private long packTexture(String name, boolean write) {
+	private long packTexture(@Nullable String program, String name, boolean write) {
 		return switch (SamplerSources.of(name)) {
 			case NOISE -> this.bindings.noise();
-			case DEPTH, DISTANT_DEPTH -> this.bindings.depth(depthNameFor(this.pack == null ? null : this.pack.program(), name));
+			case DEPTH, DISTANT_DEPTH -> this.bindings.depth(depthNameFor(program, name));
 			case NORMALS, SPECULAR -> this.bindings.defaultTexture(name);
 			case TARGET -> this.bindings.texture(name, write);
 			case SHADOW -> this.bindings.shadow(name);
@@ -1373,6 +1456,9 @@ public final class GbufferDelegate implements PassDelegate {
 		if (name.equals(TRANSFORMS) && value instanceof GpuBufferSlice slice) {
 			this.modelViewAddress = MetalBridge.bufferAddress(slice.buffer()) + slice.offset();
 			this.transformsSeen = true;
+		} else if (name.equals(GLOBALS) && value instanceof GpuBufferSlice slice) {
+			this.globalsAddress = MetalBridge.bufferAddress(slice.buffer()) + slice.offset();
+			this.globalsSeen = true;
 		} else if (name.equals(CLOUD_INFO)) {
 			// 2026-11-14 (E4): the clouds prologue's block, bound from the game's own buffer. The value is a slice
 			// (the frontend converts the game's whole-buffer setUniform before the backend: FrontendRenderPass calls
@@ -1385,6 +1471,15 @@ public final class GbufferDelegate implements PassDelegate {
 		} else if ((name.equals(GAME_ATLAS) || name.equals(SODIUM_ATLAS)) && value instanceof TextureViewAndSampler ts) {
 			atlas(MetalBridge.viewHandle(ts.view()), MetalBridge.samplerHandle(ts.sampler()));
 			this.atlasView = ts.view();
+		} else if (name.equals(GAME_GLINT) && value instanceof TextureViewAndSampler ts) {
+			this.glintTexture = MetalBridge.viewHandle(ts.view());
+			this.glintSampler = MetalBridge.samplerHandle(ts.sampler());
+			this.glintView = ts.view();
+		} else if (name.equals(GAME_OVERLAY) && value instanceof TextureViewAndSampler ts) {
+			this.overlayTexture = MetalBridge.viewHandle(ts.view());
+		} else if ((name.equals(GAME_LIGHTMAP) || name.equals(SODIUM_LIGHTMAP)) && value instanceof TextureViewAndSampler ts) {
+			this.lightmapTexture = MetalBridge.viewHandle(ts.view());
+			this.lightmapSampler = MetalBridge.samplerHandle(ts.sampler());
 		}
 	}
 
@@ -1506,9 +1601,13 @@ public final class GbufferDelegate implements PassDelegate {
 		this.bindings.atlasSize(this.atlasView, this.atlasSizeScratch);
 		MemoryUtil.memPutInt(at + OFF_ATLAS_SIZE, this.atlasSizeScratch[0]);
 		MemoryUtil.memPutInt(at + OFF_ATLAS_SIZE + 4, this.atlasSizeScratch[1]);
+		boolean suppressTextureMat = pv.combinedGlint()
+			|| (this.kind == PassKind.SHADOW && this.currentResolved != null
+				&& this.currentResolved.plan != null
+				&& GbufferMapping.isCombinedGlint(this.currentResolved.plan.location()));
 		if (this.transformsSeen) {
 			MemoryUtil.memCopy(this.modelViewAddress + TRANSFORMS_COLOR_MODULATOR, at + OFF_COLOR_MODULATOR, VEC4_BYTES);
-			if (MemoryUtil.memGetFloat(this.modelViewAddress + TRANSFORMS_TEXTURE_MAT + 60) != 0f) {
+			if (!suppressTextureMat && MemoryUtil.memGetFloat(this.modelViewAddress + TRANSFORMS_TEXTURE_MAT + 60) != 0f) {
 				MemoryUtil.memCopy(this.modelViewAddress + TRANSFORMS_TEXTURE_MAT, at + OFF_TEXTURE, MATRIX_BYTES);
 			} else {
 				putMatrix(at + OFF_TEXTURE, this.identityMatrix);
@@ -1533,6 +1632,97 @@ public final class GbufferDelegate implements PassDelegate {
 			bindClouds(enc);
 		}
 		return true;
+	}
+
+	/**
+	 * Replays a combined entity/item+glint draw once through its companion {@code gbuffers_armor_glint} overlay with
+	 * {@code GlintSampler}, {@code DynamicTransforms.TextureMat}, and {@code Globals.GlintAlpha}, then restores the
+	 * base pipeline and textures before finishing the draw.
+	 */
+	@Override
+	public boolean afterDraw(long enc) {
+		GbufferPlans.PackVariant base = this.pack;
+		if (!this.glintPassActive) {
+			if (base == null || !base.combinedGlint() || this.kind == PassKind.SHADOW) {
+				return false;
+			}
+			GbufferPlans.PackVariant overlay = base.glintOverlay();
+			if (overlay == null || this.glintView == null || this.glintTexture == 0 || this.glintSampler == 0) {
+				return false;
+			}
+			float glintAlpha = this.globalsSeen
+				? MemoryUtil.memGetFloat(this.globalsAddress + GLOBALS_GLINT_ALPHA) : 1.0f;
+			if (!(glintAlpha > 0f)) {
+				return false;
+			}
+			if (unboundStorage(overlay) != null) {
+				return false;
+			}
+			if (this.bindings.distantDefined() && this.bindings.distantBlock() == null) {
+				return false;
+			}
+			this.baseGroupBeforeGlint = this.openGroup;
+			if (overlay.group() != this.openGroup
+					&& (this.currentResolved == null || !switchGroup(enc, this.currentResolved, overlay.group()))) {
+				return false;
+			}
+			noteUnbound(overlay);
+			bindPackPipeline(enc, overlay);
+			bindEngineState(enc, overlay);
+			bindAtlasSlots(enc, overlay, this.glintTexture, this.glintSampler);
+			bindLightmapAndOverlay(enc, overlay);
+			if (this.openGroup != this.baseGroupBeforeGlint) {
+				for (long mask = this.constantSegmentMask; mask != 0L; mask &= mask - 1L) {
+					int slot = Long.numberOfTrailingZeros(mask);
+					MemorySegment bytes = this.constantSegments[slot];
+					if (bytes != null) {
+						MetalBridge.renderBytesAt(enc, slot, bytes.address(), (int) bytes.byteSize());
+					}
+				}
+			}
+			boolean idsDefault = true;
+			if (overlay.perVertexIdSlot() >= 0) {
+				idsDefault = !this.vertexIds.bind(enc, overlay.perVertexIdSlot(), this.vertexHandle, this.drawStride,
+					this.vertexIdDefaults());
+			}
+			long at = this.drawScratch;
+			this.bindings.atlasSize(this.glintView, this.atlasSizeScratch);
+			MemoryUtil.memPutInt(at + OFF_ATLAS_SIZE, this.atlasSizeScratch[0]);
+			MemoryUtil.memPutInt(at + OFF_ATLAS_SIZE + 4, this.atlasSizeScratch[1]);
+			if (this.transformsSeen && MemoryUtil.memGetFloat(this.modelViewAddress + TRANSFORMS_TEXTURE_MAT + 60) != 0f) {
+				MemoryUtil.memCopy(this.modelViewAddress + TRANSFORMS_TEXTURE_MAT, at + OFF_TEXTURE, MATRIX_BYTES);
+			} else {
+				putMatrix(at + OFF_TEXTURE, this.identityMatrix);
+			}
+			MemoryUtil.memPutFloat(at + OFF_COLOR_MODULATOR, glintAlpha);
+			MemoryUtil.memPutFloat(at + OFF_COLOR_MODULATOR + 4, glintAlpha);
+			MemoryUtil.memPutFloat(at + OFF_COLOR_MODULATOR + 8, glintAlpha);
+			MemoryUtil.memPutFloat(at + OFF_COLOR_MODULATOR + 12, 1.0f);
+			MemoryUtil.memPutInt(at + OFF_RENDER_STAGE, overlay.renderStage());
+			MemoryUtil.memPutFloat(at + OFF_ALPHA_TEST_REF, overlay.alphaTestRef());
+			MemoryUtil.memPutInt(at + OFF_IDS_DEFAULT, idsDefault ? 1 : 0);
+			MetalBridge.renderBytesAt(enc, EngineSlots.DRAW, at, DRAW_BYTES);
+			this.glintPassActive = true;
+			return true;
+		}
+		this.glintPassActive = false;
+		if (base == null) {
+			return false;
+		}
+		if (this.baseGroupBeforeGlint != this.openGroup
+				&& (this.currentResolved == null || !switchGroup(enc, this.currentResolved, this.baseGroupBeforeGlint))) {
+			dropped();
+			return false;
+		}
+		bindPackPipeline(enc, base);
+		bindEngineState(enc, base);
+		if (this.atlasTexture != 0 && this.atlasSampler != 0) {
+			bindAtlasSlots(enc, base, this.atlasTexture, this.atlasSampler);
+		} else if (!this.baseHasGameAtlas && this.atlasPrimary != null) {
+			bindUntextured(enc, base, this.atlasPrimary);
+		}
+		bindLightmapAndOverlay(enc, base);
+		return false;
 	}
 
 	/**
@@ -1687,6 +1877,7 @@ public final class GbufferDelegate implements PassDelegate {
 		this.pack = null;
 		this.splitter = null;
 		this.game = null;
+		this.currentResolved = null;
 		// The clouds' game bindings belong to the pass that set them: a later pass binds none, and a pass that sets none
 		// keeps no buffer of a closed pass alive.
 		this.cloudInfo = null;
@@ -1695,6 +1886,7 @@ public final class GbufferDelegate implements PassDelegate {
 		this.atlasTexture = 0;
 		this.atlasSampler = 0;
 		this.atlasView = null;
+		resetGlintState();
 		if (DrawLog.on()) {
 			DrawLog.flush();
 		}
@@ -1812,7 +2004,9 @@ public final class GbufferDelegate implements PassDelegate {
 				sb.append(" att").append(i).append("=colortex").append(i < targets.length ? targets[i] : -1)
 					.append(':').append(load).append(":store=backend");
 			}
-			sb.append(" depth=").append(redirect.depth() != 0 ? "engine:load" : "game-own");
+			sb.append(" depth=").append(redirect.depth() != 0
+				? (!Float.isNaN(redirect.depthClear()) ? "engine:clear" : "engine:load")
+				: "game-own");
 		}
 		DrawLog.emit(sb);
 	}

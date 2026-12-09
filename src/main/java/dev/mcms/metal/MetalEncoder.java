@@ -410,7 +410,7 @@ final class MetalEncoder implements CommandEncoderBackend {
 			if (mc.gameRenderer.mainRenderTarget().getDepthTexture() instanceof MetalTexture d) mainDepth = d;
 		}
 		for (MetalTexture t : List.copyOf(this.pendingClears)) {
-			if (t.isClosed()) this.pendingClears.remove(t);
+			if (t.isReleased()) this.pendingClears.remove(t);
 			else if (!lazy && t != mainColor && t != mainDepth && !this.isAttachment(t, colors, depth)) this.flushClear(t);
 		}
 		if (FrameLog.ON && FrameLog.inTick()) {

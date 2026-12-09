@@ -127,6 +127,16 @@ public interface PassDelegate {
 
 	/** Right before each draw, for per-draw state. false drops the draw. */
 	boolean beforeDraw(long enc);
+
+	/**
+	 * Right after an encoded draw completes on {@code enc}. Returning {@code true} asks the pass to re-issue the same
+	 * draw call once more with the pipeline and bindings the delegate just set (for example a second overlay pass on a
+	 * combined entity/item+glint pipeline); returning {@code false} finishes the draw.
+	 */
+	default boolean afterDraw(long enc) {
+		return false;
+	}
+
 	/** The pass ended. */
 	void end(long enc);
 }

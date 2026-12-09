@@ -5,6 +5,7 @@ import com.mojang.renderpearl.api.commands.RenderPassDescriptor;
 import com.mojang.renderpearl.api.textures.GpuTextureView;
 import dev.mcms.metal.MetalBridge;
 import dev.mcms.metal.MetalHooks;
+import dev.mcms.shaders.runtime.EngineFrame;
 import java.util.function.ToLongFunction;
 import org.jspecify.annotations.Nullable;
 
@@ -56,6 +57,14 @@ public final class EngineRedirector implements MetalHooks.PassRedirector {
 		default boolean serves(GbufferPhase phase) {
 			return true;
 		}
+
+		/**
+		 * Consumes and returns whether {@code depthtex0} has a deferred clear to 1.0 pending for the first redirected
+		 * pass that attaches the engine's depth (ADR 0014 F4). Default false.
+		 */
+		default boolean takeDepth0Clear() {
+			return false;
+		}
 	}
 
 	/**
@@ -93,10 +102,12 @@ public final class EngineRedirector implements MetalHooks.PassRedirector {
 	private final @Nullable ShadowColours shadow;
 	private final GbufferDelegate delegate;
 	private final ToLongFunction<GpuTextureView> viewHandle;
+	private final boolean framePassCleanup;
 	/** Scratch for the shadow colours; the engine's array is used when it returns one. */
 	private final long[] shadowScratch = new long[PhaseLayout.MAX_ATTACHMENTS];
-	/** Per phase: the redirect with the engine's depth, and the redirect that keeps the pass's own depth (built once per array). */
+	/** Per phase: the redirect with the engine's depth (load or deferred clear), and the redirect that keeps the pass's own depth. */
 	private final MetalHooks.@Nullable Redirect[] engineRedirects = new MetalHooks.Redirect[GbufferPhase.values().length];
+	private final MetalHooks.@Nullable Redirect[] engineClearRedirects = new MetalHooks.Redirect[GbufferPhase.values().length];
 	private final MetalHooks.@Nullable Redirect[] ownRedirects = new MetalHooks.Redirect[GbufferPhase.values().length];
 	/**
 	 * ADR 0008: with the render scale above 1.0, the passes that keep their own depth ("Always on top features", "Screen
@@ -130,11 +141,23 @@ public final class EngineRedirector implements MetalHooks.PassRedirector {
 	 */
 	public EngineRedirector(PhaseColours colours, long depth, long distantDepth, int width, int height,
 			@Nullable ShadowColours shadow, GbufferDelegate delegate) {
-		this(colours, depth, distantDepth, width, height, shadow, delegate, MetalBridge::viewHandle);
+		this(colours, depth, distantDepth, width, height, shadow, delegate, MetalBridge::viewHandle,
+			EngineFrame.FRAME_PASS_CLEANUP);
+	}
+
+	public EngineRedirector(PhaseColours colours, long depth, long distantDepth, int width, int height,
+			@Nullable ShadowColours shadow, GbufferDelegate delegate, boolean framePassCleanup) {
+		this(colours, depth, distantDepth, width, height, shadow, delegate, MetalBridge::viewHandle, framePassCleanup);
 	}
 
 	EngineRedirector(PhaseColours colours, long depth, long distantDepth, int width, int height,
 			@Nullable ShadowColours shadow, GbufferDelegate delegate, ToLongFunction<GpuTextureView> viewHandle) {
+		this(colours, depth, distantDepth, width, height, shadow, delegate, viewHandle, EngineFrame.FRAME_PASS_CLEANUP);
+	}
+
+	EngineRedirector(PhaseColours colours, long depth, long distantDepth, int width, int height,
+			@Nullable ShadowColours shadow, GbufferDelegate delegate, ToLongFunction<GpuTextureView> viewHandle,
+			boolean framePassCleanup) {
 		this.colours = colours;
 		this.depth = depth;
 		this.distantDepth = distantDepth;
@@ -143,6 +166,7 @@ public final class EngineRedirector implements MetalHooks.PassRedirector {
 		this.shadow = shadow;
 		this.delegate = delegate;
 		this.viewHandle = viewHandle;
+		this.framePassCleanup = framePassCleanup;
 	}
 
 	@Override
@@ -376,19 +400,26 @@ public final class EngineRedirector implements MetalHooks.PassRedirector {
 		return redirect;
 	}
 
-	/** The reused redirect of a phase with the engine's depth ({@code engineDepth}) or with the pass's own. */
-	private MetalHooks.@Nullable Redirect redirectOf(GbufferPhase phase, boolean engineDepth) {
+	/**
+	 * The reused redirect of a phase with the engine's depth ({@code engineDepth}) or with the pass's own. When
+	 * {@code engineDepth && depth != 0 && colors != null} and a deferred {@code depthtex0} clear is pending (ADR 0014 F4),
+	 * consumes it and returns a cached redirect with {@code depthClear = 1.0f}.
+	 */
+	MetalHooks.@Nullable Redirect redirectOf(GbufferPhase phase, boolean engineDepth) {
 		long[] colors = this.colours.colours(phase, 0);
 		if (colors == null) {
 			return null;
 		}
-		MetalHooks.Redirect[] cache = engineDepth ? this.engineRedirects : this.ownRedirects;
+		boolean clearDepth0 = this.framePassCleanup && engineDepth && this.depth != 0
+			&& this.colours.takeDepth0Clear();
+		MetalHooks.Redirect[] cache = clearDepth0 ? this.engineClearRedirects
+			: engineDepth ? this.engineRedirects : this.ownRedirects;
 		int index = phase.ordinal();
 		MetalHooks.Redirect redirect = cache[index];
 		if (redirect == null || redirect.colors() != colors) {
 			// clears null: every attachment loads (the clear hook cleared the pack's targets once this frame).
 			redirect = new MetalHooks.Redirect(colors, null, this.width, this.height, engineDepth ? this.depth : 0,
-				MetalHooks.Redirect.NO_CLEAR, this.delegate);
+				clearDepth0 ? 1.0f : MetalHooks.Redirect.NO_CLEAR, this.delegate);
 			cache[index] = redirect;
 		}
 		this.delegate.phase(phase);

@@ -141,7 +141,7 @@ class HandItemDrawGpuTest {
 	 */
 	@Test
 	void glintSpecialItemCutoutDrawsThroughItsOwnPlan() {
-		drawScene(PassKind.GBUFFERS, "minecraft:pipeline/item_cutout_glint_special", "gbuffers_armor_glint", () -> {
+		drawScene(PassKind.GBUFFERS, "minecraft:pipeline/item_cutout_glint_special", "gbuffers_entities", () -> {
 			for (RenderPipeline candidate : gamePipelines()) {
 				if (candidate.getLocation().toString().equals("minecraft:pipeline/item_cutout_glint_special")
 					&& candidate.getVertexFormatBinding(0) != null

@@ -51,6 +51,13 @@ abstract class EngineLevelPhaseMixin {
 	}
 
 	@Inject(method = "lambda$addMainPass$0", at = @At(value = "INVOKE",
+		target = "Lcom/mojang/renderpearl/api/commands/CommandEncoder;createRenderPass(Ljava/util/function/Supplier;Lcom/mojang/renderpearl/api/pipeline/RenderPassLayout;Lcom/mojang/renderpearl/api/textures/GpuTextureView;Ljava/util/Optional;Lcom/mojang/renderpearl/api/textures/GpuTextureView;Ljava/util/OptionalDouble;)Lcom/mojang/renderpearl/api/commands/RenderPass;",
+		shift = At.Shift.AFTER))
+	private void mcms$engineMainPassOpened(CallbackInfo ci) {
+		Engine.get().afterMainPassOpen();
+	}
+
+	@Inject(method = "lambda$addMainPass$0", at = @At(value = "INVOKE",
 		target = "Lnet/minecraft/client/renderer/LevelRenderer;executeSolid(Lnet/minecraft/client/renderer/chunk/ChunkSectionsToRender;Lnet/minecraft/client/renderer/chunk/ChunkSectionsToRender$ImprovedFogTextures;Lnet/minecraft/client/renderer/feature/FeatureRenderDispatcher$PreparedFrame;Lcom/mojang/renderpearl/api/commands/RenderPass;Z)V",
 		shift = At.Shift.BEFORE))
 	private void mcms$engineOpaqueBegin(CallbackInfo ci) {

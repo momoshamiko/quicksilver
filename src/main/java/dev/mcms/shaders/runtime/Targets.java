@@ -105,6 +105,8 @@ public final class Targets {
 	private final boolean[] depthWanted = new boolean[DEPTH_TARGETS];
 	/** The depth textures' handles (0 until created; index 0 is depthtex0, the live depth). */
 	private final long[] depths = new long[DEPTH_TARGETS];
+	/** Whether {@code depthtex0} has a deferred clear to 1.0 pending for the first redirected depth pass (ADR 0014 F4). */
+	private boolean depth0ClearPending;
 	/** The Distant Horizons depth textures (plan.md E7): 0 all DH depth, 1 the opaque DH depth. Made when wanted. */
 	private final long[] distantDepths = new long[DISTANT_DEPTH_TARGETS];
 	private boolean distantWanted;
@@ -223,6 +225,25 @@ public final class Targets {
 	/** Whether the depth copy {@code index} (1 or 2) exists — a program of the set reads it. */
 	public boolean depthWanted(int index) {
 		return this.depthWanted[index];
+	}
+
+	/** Arms a deferred clear of {@code depthtex0} to 1.0 for the first redirected depth pass (ADR 0014 F4). */
+	public void armDepth0Clear() {
+		this.depth0ClearPending = true;
+	}
+
+	/** Whether a deferred clear of {@code depthtex0} is currently pending. */
+	public boolean depth0ClearPending() {
+		return this.depth0ClearPending;
+	}
+
+	/** Consumes and returns whether a deferred clear of {@code depthtex0} was pending. */
+	public boolean takeDepth0Clear() {
+		if (!this.depth0ClearPending) {
+			return false;
+		}
+		this.depth0ClearPending = false;
+		return true;
 	}
 
 	/**
@@ -485,6 +506,7 @@ public final class Targets {
 
 	/** Frees every texture of the set, colour and depth (engine off, pack switch, resource reload; render thread). */
 	public void release() {
+		this.depth0ClearPending = false;
 		releaseHandles(this.count - 1, 2);
 		releaseDepths();
 		releaseDistantDepths();

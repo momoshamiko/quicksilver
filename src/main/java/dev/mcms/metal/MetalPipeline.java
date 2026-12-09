@@ -96,11 +96,19 @@ final class MetalPipeline implements BackendRenderPipeline {
 	private MetalPipeline(MetalEncoder encoder, long withDepth, long withoutDepth, long depthState,
 			CompiledRenderPipeline.CreateInfo info, List<BindGroupLayout.UniformDescription> uniforms,
 			int[] uniformBindings, int bindingSlots, int[] vertexSamplers, int[] fragmentSamplers) {
+		this(encoder, withDepth, withoutDepth, depthState, info, uniforms, uniformBindings, bindingSlots, vertexSamplers,
+			fragmentSamplers, null);
+	}
+
+	private MetalPipeline(MetalEncoder encoder, long withDepth, long withoutDepth, long depthState,
+			CompiledRenderPipeline.CreateInfo info, List<BindGroupLayout.UniformDescription> uniforms,
+			int[] uniformBindings, int bindingSlots, int[] vertexSamplers, int[] fragmentSamplers,
+			int @Nullable [] vertexStridesOverride) {
 		this.encoder = encoder;
 		this.withDepth = withDepth;
 		this.withoutDepth = withoutDepth;
-		this.vertexStrides = info.vertexBuffers().stream()
-			.mapToInt(CompiledRenderPipeline.CreateInfo.VertexBuffer::stride).toArray();
+		this.vertexStrides = vertexStridesOverride != null ? vertexStridesOverride.clone()
+			: info.vertexBuffers().stream().mapToInt(CompiledRenderPipeline.CreateInfo.VertexBuffer::stride).toArray();
 		this.depthState = depthState;
 		this.name = info.name();
 		this.uniforms = uniforms;
@@ -131,7 +139,11 @@ final class MetalPipeline implements BackendRenderPipeline {
 	 * the clouds' GPU-test drives the backend's real pass entry points with this instead of a compiled SPIR-V pair.
 	 */
 	static MetalPipeline detached(String name, List<BindGroupLayout.UniformDescription> uniforms) {
-		return synthetic(name, uniforms, 0, 0, new int[0], new int[0]);
+		return synthetic(name, uniforms, 0, 0, new int[0], new int[0], null);
+	}
+
+	static MetalPipeline detached(String name, List<BindGroupLayout.UniformDescription> uniforms, int... vertexStrides) {
+		return synthetic(name, uniforms, 0, 0, new int[0], new int[0], vertexStrides);
 	}
 
 	/**
@@ -147,11 +159,11 @@ final class MetalPipeline implements BackendRenderPipeline {
 	/** 2026-11-15 (E6): {@link #withStates} with the per-stage sampler slots of each uniform (-1: that stage samples none). */
 	static MetalPipeline withStates(String name, List<BindGroupLayout.UniformDescription> uniforms, long withDepth,
 			long withoutDepth, int[] vertexSamplers, int[] fragmentSamplers) {
-		return synthetic(name, uniforms, withDepth, withoutDepth, vertexSamplers.clone(), fragmentSamplers.clone());
+		return synthetic(name, uniforms, withDepth, withoutDepth, vertexSamplers.clone(), fragmentSamplers.clone(), null);
 	}
 
 	private static MetalPipeline synthetic(String name, List<BindGroupLayout.UniformDescription> uniforms, long withDepth,
-			long withoutDepth, int[] vertexSamplers, int[] fragmentSamplers) {
+			long withoutDepth, int[] vertexSamplers, int[] fragmentSamplers, int @Nullable [] vertexStridesOverride) {
 		List<BindGroupLayout.UniformDescription> copy = List.copyOf(uniforms);
 		int[] bindings = new int[copy.size()];
 		List<CompiledRenderPipeline.CreateInfo.Uniform> raw = new ArrayList<>(copy.size());
@@ -162,7 +174,8 @@ final class MetalPipeline implements BackendRenderPipeline {
 		}
 		CompiledRenderPipeline.CreateInfo info = new CompiledRenderPipeline.CreateInfo(name, List.of(), List.of(), List.of(), raw, 0, null,
 			PolygonMode.FILL, false, List.of(), PrimitiveTopology.TRIANGLES, null);
-		return new MetalPipeline(null, withDepth, withoutDepth, 0, info, copy, bindings, copy.size(), vertexSamplers, fragmentSamplers);
+		return new MetalPipeline(null, withDepth, withoutDepth, 0, info, copy, bindings, copy.size(), vertexSamplers, fragmentSamplers,
+			vertexStridesOverride);
 	}
 
 	/** Time spent creating pipelines so far, by step, for the bench's startup breakdown (read reflectively). */

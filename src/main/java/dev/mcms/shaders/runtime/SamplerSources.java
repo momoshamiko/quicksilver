@@ -82,6 +82,16 @@ public final class SamplerSources {
 		return ProgramRequests.targetIndex(name);
 	}
 
+	/** The engine depth target index a DEPTH name reads ({@code depthtex0} to {@code depthtex2}), or -1 for any other name. */
+	public static int depthOf(String name) {
+		return switch (name) {
+			case "depthtex0" -> 0;
+			case "depthtex1" -> 1;
+			case "depthtex2" -> 2;
+			default -> -1;
+		};
+	}
+
 	/**
 	 * Which Distant Horizons depth target a DH depth name reads: 0 for {@code dhDepthTex0} and the unsuffixed {@code dhDepthTex}
 	 * (Complementary, Unbound, Bliss and Photon declare it; it is the same depth), 1 for {@code dhDepthTex1}, -1 for any other name.

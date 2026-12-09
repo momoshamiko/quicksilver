@@ -451,14 +451,19 @@ final class MetalRenderPass implements RenderPassBackend {
 		if (this.delegate != null) this.delegate.drawCall(PassDelegate.DRAW_INDEXED, indexCount, instanceCount, firstIndex, vertexOffset, firstInstance);
 		if (!this.prepareDraw(1)) return;
 		this.indices += (long) indexCount * instanceCount;
-		Native.drawIndexed(this.enc, indexCount, instanceCount, firstIndex, vertexOffset, firstInstance);
+		do {
+			Native.drawIndexed(this.enc, indexCount, instanceCount, firstIndex, vertexOffset, firstInstance);
+		} while (this.delegate != null && this.delegate.afterDraw(this.enc));
 	}
 
 	@Override
 	public void multiDrawIndexed(IntBuffer drawParameters, int instanceCount, int firstInstance, int drawCount) {
 		if (this.delegate != null) this.delegate.multiDrawCall(PassDelegate.MULTI_INDEXED, null, drawParameters, null, drawCount, instanceCount, firstInstance);
 		if (!this.prepareDraw(drawCount)) return;
-		Native.multiDrawIndexed(this.enc, MemoryUtil.memAddress(drawParameters), drawCount, instanceCount, firstInstance);
+		long addr = MemoryUtil.memAddress(drawParameters);
+		do {
+			Native.multiDrawIndexed(this.enc, addr, drawCount, instanceCount, firstInstance);
+		} while (this.delegate != null && this.delegate.afterDraw(this.enc));
 	}
 
 	@Override
@@ -466,15 +471,23 @@ final class MetalRenderPass implements RenderPassBackend {
 		if (this.delegate != null) this.delegate.multiDrawCall(PassDelegate.MULTI_INDEXED_SEPARATE, firstIndexOffsets, indexCounts, vertexOffsets, drawCount, 1, 0);
 		if (!this.prepareDraw(drawCount)) return;
 		if (this.encoder.tracing()) for (int i = 0; i < drawCount; i++) this.indices += indexCounts.get(indexCounts.position() + i);
-		Native.multiDrawIndexedSeparate(this.enc, MemoryUtil.memAddress(firstIndexOffsets), MemoryUtil.memAddress(indexCounts),
-			MemoryUtil.memAddress(vertexOffsets), drawCount);
+		long offsetsAddr = MemoryUtil.memAddress(firstIndexOffsets);
+		long countsAddr = MemoryUtil.memAddress(indexCounts);
+		long vOffsetsAddr = MemoryUtil.memAddress(vertexOffsets);
+		do {
+			Native.multiDrawIndexedSeparate(this.enc, offsetsAddr, countsAddr, vOffsetsAddr, drawCount);
+		} while (this.delegate != null && this.delegate.afterDraw(this.enc));
 	}
 
 	@Override
 	public void drawIndexedIndirect(GpuBufferSlice commands, int drawCount) {
 		if (this.delegate != null) this.delegate.drawCall(PassDelegate.INDIRECT_INDEXED, drawCount, 0, 0, 0, 0);
 		if (!this.prepareDraw(drawCount)) return;
-		Native.drawIndexedIndirect(this.enc, this.encoder.use(commands.buffer()).handle, commands.offset(), drawCount);
+		long handle = this.encoder.use(commands.buffer()).handle;
+		long offset = commands.offset();
+		do {
+			Native.drawIndexedIndirect(this.enc, handle, offset, drawCount);
+		} while (this.delegate != null && this.delegate.afterDraw(this.enc));
 	}
 
 	@Override
@@ -482,28 +495,41 @@ final class MetalRenderPass implements RenderPassBackend {
 		if (this.delegate != null) this.delegate.drawCall(PassDelegate.DRAW, vertexCount, instanceCount, firstVertex, 0, firstInstance);
 		if (!this.prepareDraw(1)) return;
 		this.indices += (long) vertexCount * instanceCount;
-		Native.draw(this.enc, vertexCount, instanceCount, firstVertex, firstInstance);
+		do {
+			Native.draw(this.enc, vertexCount, instanceCount, firstVertex, firstInstance);
+		} while (this.delegate != null && this.delegate.afterDraw(this.enc));
 	}
 
 	@Override
 	public void multiDraw(IntBuffer drawParameters, int instanceCount, int firstInstance, int drawCount) {
 		if (this.delegate != null) this.delegate.multiDrawCall(PassDelegate.MULTI, null, drawParameters, null, drawCount, instanceCount, firstInstance);
 		if (!this.prepareDraw(drawCount)) return;
-		Native.multiDraw(this.enc, MemoryUtil.memAddress(drawParameters), drawCount, instanceCount, firstInstance);
+		long addr = MemoryUtil.memAddress(drawParameters);
+		do {
+			Native.multiDraw(this.enc, addr, drawCount, instanceCount, firstInstance);
+		} while (this.delegate != null && this.delegate.afterDraw(this.enc));
 	}
 
 	@Override
 	public void multiDraw(IntBuffer firstVertices, IntBuffer vertexCounts, int drawCount) {
 		if (this.delegate != null) this.delegate.multiDrawCall(PassDelegate.MULTI_SEPARATE, null, firstVertices, vertexCounts, drawCount, 1, 0);
 		if (!this.prepareDraw(drawCount)) return;
-		Native.multiDrawSeparate(this.enc, MemoryUtil.memAddress(firstVertices), MemoryUtil.memAddress(vertexCounts), drawCount);
+		long firstAddr = MemoryUtil.memAddress(firstVertices);
+		long countAddr = MemoryUtil.memAddress(vertexCounts);
+		do {
+			Native.multiDrawSeparate(this.enc, firstAddr, countAddr, drawCount);
+		} while (this.delegate != null && this.delegate.afterDraw(this.enc));
 	}
 
 	@Override
 	public void drawIndirect(GpuBufferSlice commands, int drawCount) {
 		if (this.delegate != null) this.delegate.drawCall(PassDelegate.INDIRECT, drawCount, 0, 0, 0, 0);
 		if (!this.prepareDraw(drawCount)) return;
-		Native.drawIndirect(this.enc, this.encoder.use(commands.buffer()).handle, commands.offset(), drawCount);
+		long handle = this.encoder.use(commands.buffer()).handle;
+		long offset = commands.offset();
+		do {
+			Native.drawIndirect(this.enc, handle, offset, drawCount);
+		} while (this.delegate != null && this.delegate.afterDraw(this.enc));
 	}
 
 	@Override

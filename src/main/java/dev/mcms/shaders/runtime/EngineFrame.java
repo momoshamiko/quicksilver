@@ -17,7 +17,9 @@ import dev.mcms.shaders.runtime.compute.ComputeKernel;
 import dev.mcms.shaders.runtime.gbuffers.DrawLog;
 import dev.mcms.shaders.runtime.gbuffers.GbufferDelegate;
 import dev.mcms.shaders.runtime.gbuffers.GbufferPhase;
+import dev.mcms.shaders.runtime.gbuffers.GbufferPlans;
 import dev.mcms.shaders.runtime.gbuffers.Horizon;
+import dev.mcms.shaders.runtime.gbuffers.PassKind;
 import dev.mcms.shaders.runtime.gbuffers.PhaseTargets;
 import dev.mcms.shaders.runtime.uniforms.Std140;
 import dev.mcms.shaders.runtime.shadow.ShadowTargets;
@@ -97,6 +99,12 @@ public final class EngineFrame implements AutoCloseable {
 	 * stores every output, as before the item, even where no program reads the target ({@link DimensionSet#deadTargets}).
 	 */
 	private static final boolean KEEP_DEAD_TARGETS = Boolean.getBoolean("mcms.shaders.keepDeadTargets");
+	/**
+	 * The switch of ADR 0014: {@code -Dmcms.shaders.framePassCleanup=false} restores the pre-ADR-0014 frame-head path
+	 * in the same jar so one build serves both arms of an A/B picture or benchmark pair. Default on.
+	 */
+	public static final boolean FRAME_PASS_CLEANUP = !"false".equalsIgnoreCase(
+		System.getProperty("mcms.shaders.framePassCleanup"));
 	/** The set's shadow targets (E5), or null when the set uses no shadow; the plan and the binds read them. */
 	private final @Nullable ShadowTargets shadow;
 
@@ -149,6 +157,14 @@ public final class EngineFrame implements AutoCloseable {
 		/** The QsDh block as {handle, offset}, uploaded for this frame; null while the engine holds none (no Distant Horizons). */
 		default long @Nullable [] distantBlock() {
 			return null;
+		}
+
+		/**
+		 * Monotonic stamp incremented whenever transient uniform memory resets (new frame, encoder swap, or mid-frame
+		 * submit); {@code -1} when the implementation does not track stamps (unit/GPU test stubs). ADR 0014 F8.
+		 */
+		default int uploadStamp() {
+			return -1;
 		}
 	}
 
@@ -436,17 +452,35 @@ public final class EngineFrame implements AutoCloseable {
 	private final MemorySegment depthLabel;
 	private final MemorySegment copyLabel;
 	private final MemorySegment upscaleLabel;
-	/** The clearing targets, chunked four per encoder (each brings both of its textures: eight attachments). */
+	/** The clearing targets, packed per same-size group by Metal's 8-attachment budget (ADR 0014 F5). */
 	private int[][] clearingChunks = new int[0][];
-	/** Per chunk: both textures of each target, filled per frame. */
+	/** Parallel to {@link #clearingChunks}: true clears both read and write (2 handles), false clears write only (1 handle). */
+	private boolean[][] clearingBothSides = new boolean[0][];
+	/** Per chunk: attachment handles (length <= 8), filled per frame. */
 	private long[][] clearHandles = new long[0][];
 	/**
 	 * Per chunk: the clear colours of each attachment, read from the targets at each clear (colortex0's default is this
 	 * frame's fog, refreshed before the clear hook).
 	 */
 	private float[][][] clearColors = new float[0][][];
-	/** The {@link Targets} instance {@link #clearingChunks} was grouped for; rebuilt lazily after any resize. */
+	/** Pre-grouped read-only safety clear chunks for targets that skipped their read clear ({@code !phaseRan} guard). */
+	private int[][] skippedReadChunks = new int[0][];
+	private long[][] skippedReadHandles = new long[0][];
+	private float[][][] skippedReadColors = new float[0][][];
+	/** The {@link Targets} instance and dumping mode {@link #clearingChunks} was grouped for; rebuilt lazily on change. */
 	private @Nullable Targets clearTargets;
+	private boolean clearChunksDumping;
+	/** ADR 0014 switch and static liveness decisions computed once per set. */
+	private final boolean framePassCleanup;
+	private final boolean clearDepth1Needed;
+	private final boolean clearDepth2Needed;
+	private final boolean deferDepth0Clear;
+	/** Per-frame arming decision: defers {@code depthtex0} clear only when a backend encoder/redirector is active. */
+	private boolean deferDepth0ThisFrame;
+	private final boolean[] needsReadClear = new boolean[Targets.COLOR_TARGETS];
+	/** ADR 0014 F8: pass-block upload stamp (for stamp-bearing PassBlocks) and per-head flag (for -1 stubs). */
+	private int passBlockStamp = Integer.MIN_VALUE;
+	private boolean passBlockUploaded;
 	private final long[] copyColors = new long[1];
 	private final float[][] copyClears = {MetalBridge.DONT_CARE};
 	/** The main colour's single attachment for the no-final draw (one array, filled per frame; N2: no per-frame arrays). */
@@ -518,6 +552,18 @@ public final class EngineFrame implements AutoCloseable {
 	public EngineFrame(DimensionSet set, Targets layout, @Nullable ShadowTargets shadow, long noise, long copy,
 			long finalCopy, BlockUpload blocks, Map<String, Boolean> flips, Map<String, ShaderProperties.Scale> scales,
 			Gbuffers gbuffers, @Nullable CustomTextureSet customs, @Nullable StorageBuffers storage) {
+		this(set, layout, shadow, noise, copy, finalCopy, blocks, flips, scales, gbuffers, customs, storage,
+			FRAME_PASS_CLEANUP);
+	}
+
+	/**
+	 * Full constructor with explicit ADR 0014 {@code framePassCleanup} arm so tests exercise both arms deterministically.
+	 */
+	public EngineFrame(DimensionSet set, Targets layout, @Nullable ShadowTargets shadow, long noise, long copy,
+			long finalCopy, BlockUpload blocks, Map<String, Boolean> flips, Map<String, ShaderProperties.Scale> scales,
+			Gbuffers gbuffers, @Nullable CustomTextureSet customs, @Nullable StorageBuffers storage,
+			boolean framePassCleanup) {
+		this.framePassCleanup = framePassCleanup;
 		this.customs = customs;
 		this.storage = storage;
 		this.noise = noise;
@@ -532,7 +578,6 @@ public final class EngineFrame implements AutoCloseable {
 		this.depthLabel = label("qs depth");
 		this.copyLabel = label("qs copy world");
 		this.upscaleLabel = label("qs upscale (bilinear)");
-		buildClearingChunks(layout);
 		List<CompiledProgram> frameRuns = new ArrayList<>();
 		List<CompiledProgram> shadowRuns = new ArrayList<>();
 		List<CompiledProgram> setupRuns = new ArrayList<>();
@@ -589,6 +634,28 @@ public final class EngineFrame implements AutoCloseable {
 		// E9: the shadow programs' chains from the built code (the reflection's level reads), not the declarations. A program
 		// switched off or absent is not built, so its reads fill nothing (E6-fix-F).
 		this.shadowFrameMips = mippedOf(gbuffers.shadowMipReads(), layout);
+		GbufferPlans gbufferPlans = set.plans();
+		boolean plansBuilt = gbufferPlans != null && gbufferPlans.stats() != null;
+		int shadowDepthMask = plansBuilt ? gbufferPlans.depthReads(PassKind.SHADOW, GbufferPhase.OPAQUE) : 0;
+		int skyDepthMask = plansBuilt ? gbufferPlans.depthReads(PassKind.GBUFFERS, GbufferPhase.SKY) : 0;
+		int opaqueDepthMask = plansBuilt ? gbufferPlans.depthReads(PassKind.GBUFFERS, GbufferPhase.OPAQUE) : 0;
+		int distantDepthMask = plansBuilt ? gbufferPlans.depthReads(PassKind.GBUFFERS, GbufferPhase.DISTANT) : 0;
+		int handOpaqueDepthMask = plansBuilt ? gbufferPlans.depthReads(PassKind.HAND, GbufferPhase.OPAQUE) : 0;
+		boolean distantActive = gbuffers.distant().length > 0 || (plansBuilt && gbufferPlans.servesDistant());
+		this.clearDepth1Needed = clearDepth1Needed(framePassCleanup, gbuffers.servesWorld(), plansBuilt,
+			preDeferredPlansReadSource(SOURCE_DEPTH1), shadowDepthMask, skyDepthMask, opaqueDepthMask,
+			distantDepthMask, handOpaqueDepthMask);
+		this.clearDepth2Needed = clearDepth2Needed(framePassCleanup, gbuffers.servesWorld(), plansBuilt,
+			preDeferredPlansReadSource(SOURCE_DEPTH2), shadowDepthMask, skyDepthMask, opaqueDepthMask,
+			distantDepthMask, handOpaqueDepthMask);
+		this.deferDepth0Clear = deferDepth0Clear(framePassCleanup, gbuffers.servesWorld(), plansBuilt,
+			preDeferredPlansReadSource(SOURCE_DEPTH0), shadowDepthMask, skyDepthMask,
+			distantActive ? distantDepthMask : 0);
+		for (int t = 0; t < Targets.COLOR_TARGETS; t++) {
+			this.needsReadClear[t] = computeNeedsReadClear(t, framePassCleanup, gbuffers.servesWorld(),
+				t < layout.count() && layout.clears(t), gbufferPlans);
+		}
+		buildClearingChunks(layout, DrawLog.dumping());
 		writePassBlock();
 	}
 
@@ -606,6 +673,374 @@ public final class EngineFrame implements AutoCloseable {
 			}
 		}
 		return skipped;
+	}
+
+	/** Whether ADR 0014 frame-head pass cleanup is active on this frame. */
+	boolean framePassCleanup() {
+		return this.framePassCleanup;
+	}
+
+	/** The sky phase's targets (for inline Horizon checks in {@link Engine}). */
+	PhaseTargets skyTargets() {
+		return this.gbuffers.sky();
+	}
+
+	/** Number of colour-clear render passes (chunks) planned for this frame (inspection / tests). */
+	int clearChunkCount() {
+		return this.clearingChunks.length;
+	}
+
+	/** Total colour-clear attachment handles across all clear chunks (inspection / tests). */
+	int clearAttachmentCount() {
+		int total = 0;
+		for (long[] handles : this.clearHandles) {
+			total += handles.length;
+		}
+		return total;
+	}
+
+	/** Whether {@code depthtex1} must be cleared in {@link #clearDepths} (ADR 0014 F2). */
+	boolean clearDepth1Needed() {
+		return this.clearDepth1Needed;
+	}
+
+	/** Whether {@code depthtex2} must be cleared in {@link #clearDepths} (ADR 0014 F2). */
+	boolean clearDepth2Needed() {
+		return this.clearDepth2Needed;
+	}
+
+	/** Whether {@code depthtex0}'s clear is deferred into the first redirected depth pass (ADR 0014 F4). */
+	boolean deferDepth0Clear() {
+		return this.deferDepth0Clear;
+	}
+
+	/** Whether {@code target} clears both ping-pong sides (true) or only the write side (false) (ADR 0014 F5). */
+	boolean needsReadClear(int target) {
+		return target >= 0 && target < this.needsReadClear.length && this.needsReadClear[target];
+	}
+
+	/** Package-private test inspection of {@link #passEffectOf(PassPlan, int)} for pass {@code planIndex}. */
+	PassEffect passEffectOf(int planIndex, int target) {
+		return passEffectOf(this.plans[planIndex], target);
+	}
+
+	/** Package-private test inspection of whether any pre-deferred pass or kernel reads {@code depthtex0}. */
+	boolean preDeferredReadsDepth0() {
+		return preDeferredPlansReadSource(SOURCE_DEPTH0);
+	}
+
+	/**
+	 * Read/write summary of one full-screen or compute pass for {@link #needsReadClear} (ADR 0014 F5).
+	 */
+	record PassEffect(boolean active, boolean skip, boolean runs, boolean finalPass, boolean hasStorage,
+			boolean readsTarget, boolean writesTarget, boolean loadsOnWrite, boolean flipsTarget) {
+	}
+
+	/**
+	 * ADR 0014 F2: whether {@code depthtex1} must be cleared before the frame draws. False only when cleanup is on,
+	 * the world is drawn, built gbuffers plans exist, and no active pre-copy program or kernel samples {@code depthtex1}.
+	 */
+	static boolean clearDepth1Needed(boolean framePassCleanup, boolean servesWorld, boolean plansBuilt,
+			boolean preCopyPlanReads, int shadowDepthMask, int skyDepthMask, int opaqueDepthMask,
+			int distantDepthMask, int handOpaqueDepthMask) {
+		return clearDepthCopyNeeded(1, framePassCleanup, servesWorld, plansBuilt, preCopyPlanReads,
+			shadowDepthMask, skyDepthMask, opaqueDepthMask, distantDepthMask, handOpaqueDepthMask);
+	}
+
+	/**
+	 * ADR 0014 F2: whether {@code depthtex2} must be cleared before the frame draws. False only when cleanup is on,
+	 * the world is drawn, built gbuffers plans exist, and no active pre-copy program or kernel samples {@code depthtex2}.
+	 */
+	static boolean clearDepth2Needed(boolean framePassCleanup, boolean servesWorld, boolean plansBuilt,
+			boolean preCopyPlanReads, int shadowDepthMask, int skyDepthMask, int opaqueDepthMask,
+			int distantDepthMask, int handOpaqueDepthMask) {
+		return clearDepthCopyNeeded(2, framePassCleanup, servesWorld, plansBuilt, preCopyPlanReads,
+			shadowDepthMask, skyDepthMask, opaqueDepthMask, distantDepthMask, handOpaqueDepthMask);
+	}
+
+	private static boolean clearDepthCopyNeeded(int depthIndex, boolean framePassCleanup, boolean servesWorld,
+			boolean plansBuilt, boolean preCopyPlanReads, int shadowDepthMask, int skyDepthMask,
+			int opaqueDepthMask, int distantDepthMask, int handOpaqueDepthMask) {
+		if (!framePassCleanup || !servesWorld || !plansBuilt || preCopyPlanReads) {
+			return true;
+		}
+		int bit = 1 << depthIndex;
+		return ((shadowDepthMask | skyDepthMask | opaqueDepthMask | distantDepthMask | handOpaqueDepthMask) & bit) != 0;
+	}
+
+	/**
+	 * ADR 0014 F4: whether {@code depthtex0}'s clear can be deferred into the first redirected depth pass. True only
+	 * when cleanup is on, the world is drawn, built gbuffers plans exist, and no active program or kernel running
+	 * before or inside the sky pass samples {@code depthtex0} (on tile GPUs an {@code MTLLoadActionClear} stays in
+	 * tile memory until the pass stores, so a sky shader sampling {@code depthtex0} would read stale depth).
+	 */
+	static boolean deferDepth0Clear(boolean framePassCleanup, boolean servesWorld, boolean plansBuilt,
+			boolean preMainPlanReads, int shadowDepthMask, int skyDepthMask, int activeDistantDepthMask) {
+		if (!framePassCleanup || !servesWorld || !plansBuilt || preMainPlanReads) {
+			return false;
+		}
+		return ((shadowDepthMask | skyDepthMask | activeDistantDepthMask) & 1) == 0;
+	}
+
+	/**
+	 * ADR 0014 F5: pure static liveness proof determining whether {@code target}'s read-side ping-pong texture must be
+	 * cleared at the frame head. Returns {@code false} (write-side-only clear) only when every reader and load on the
+	 * normal path is proven to observe a clean side before reading or loading side 1 (the degenerate {@code !phaseRan}
+	 * path is guarded by {@link #clearSkippedReadSides} in {@link #compositeHook}).
+	 */
+	static boolean needsReadClear(boolean framePassCleanup, boolean servesWorld, boolean clears, boolean plansBuilt,
+			boolean preDeferredReads, boolean inPrimed, boolean inFeedbackOpaque, boolean inFlipBeforeDeferred,
+			List<PassEffect> deferredPasses, boolean inTranslucentLoad, boolean inTranslucentFlip,
+			boolean translucentReads, boolean inTranslucentAll, List<PassEffect> compositeAndFinalPasses) {
+		if (!framePassCleanup || !servesWorld || !clears || !plansBuilt) {
+			return true;
+		}
+		if (preDeferredReads || inPrimed || inFeedbackOpaque || !inFlipBeforeDeferred) {
+			return true;
+		}
+		// Start at (read=1, write=0, side1Clean=false); phaseHook runs flipBeforeDeferred -> (read=0, write=1).
+		int[] state = {0, 1, 0};  // [readSide, writeSide, side1Clean (0/1)]
+		if (simulatePasses(deferredPasses, state)) {
+			return true;
+		}
+		if (inTranslucentLoad) {
+			if (state[0] == 1 && state[2] == 0) {
+				return true;
+			}
+			if (state[1] == 1) {
+				state[2] = 1;
+			}
+		}
+		if (inTranslucentFlip) {
+			int tmp = state[0];
+			state[0] = state[1];
+			state[1] = tmp;
+		}
+		if (translucentReads && state[0] == 1 && state[2] == 0) {
+			return true;
+		}
+		if (inTranslucentAll && state[1] == 1 && state[2] == 0) {
+			return true;
+		}
+		if (inTranslucentAll) {
+			int tmp = state[0];
+			state[0] = state[1];
+			state[1] = tmp;
+		}
+		return simulatePasses(compositeAndFinalPasses, state);
+	}
+
+	/** Advances ping-pong {@code state = [readSide, writeSide, side1Clean]} across a sequence of passes; returns true if side 1 would be read/loaded unclean. */
+	private static boolean simulatePasses(List<PassEffect> passes, int[] state) {
+		for (PassEffect p : passes) {
+			if (!p.active() || p.skip()) {
+				continue;
+			}
+			if (p.readsTarget() && state[0] == 1 && state[2] == 0) {
+				return true;
+			}
+			if (p.runs() && p.writesTarget()) {
+				if (p.hasStorage() && state[2] == 0) {
+					return true;
+				}
+				if (state[1] == 1 && state[2] == 0) {
+					if (p.loadsOnWrite()) {
+						return true;
+					}
+					state[2] = 1;
+				}
+				if (p.flipsTarget()) {
+					int tmp = state[0];
+					state[0] = state[1];
+					state[1] = tmp;
+				}
+			}
+		}
+		return false;
+	}
+
+	/**
+	 * Packs same-size clearing targets into render-pass chunks within Metal's 8-attachment budget without splitting a
+	 * 2-handle target across chunks (ADR 0014 F5).
+	 */
+	static List<int[]> packClearChunks(List<Integer> group, boolean[] bothSides) {
+		List<int[]> chunks = new ArrayList<>();
+		List<Integer> current = new ArrayList<>();
+		int used = 0;
+		for (int target : group) {
+			int cost = bothSides[target] ? 2 : 1;
+			if (used + cost > 8 && !current.isEmpty()) {
+				chunks.add(current.stream().mapToInt(Integer::intValue).toArray());
+				current.clear();
+				used = 0;
+			}
+			current.add(target);
+			used += cost;
+		}
+		if (!current.isEmpty()) {
+			chunks.add(current.stream().mapToInt(Integer::intValue).toArray());
+		}
+		return chunks;
+	}
+
+	private boolean computeNeedsReadClear(int target, boolean framePassCleanup, boolean servesWorld, boolean clears,
+			@Nullable GbufferPlans gbufferPlans) {
+		boolean plansBuilt = gbufferPlans != null && gbufferPlans.stats() != null;
+		if (!framePassCleanup || !servesWorld || !clears || !plansBuilt) {
+			return true;
+		}
+		boolean preDeferredReads = preDeferredPlansTouchTarget(target)
+			|| contains(gbufferPlans.sampledTargets(GbufferPhase.SKY), target)
+			|| contains(gbufferPlans.sampledTargets(GbufferPhase.OPAQUE), target)
+			|| contains(gbufferPlans.sampledTargets(GbufferPhase.DISTANT), target);
+		List<PassEffect> deferredEffects = passEffects(this.firstDeferred, this.firstComposite, target);
+		List<PassEffect> compositeEffects = passEffects(this.firstComposite, this.plans.length, target);
+		boolean translucentReads = contains(gbufferPlans.sampledTargets(GbufferPhase.TRANSLUCENT), target);
+		return needsReadClear(framePassCleanup, servesWorld, clears, true, preDeferredReads,
+			contains(this.primed, target), contains(this.feedbackOpaque, target),
+			contains(this.flipBeforeDeferred, target), deferredEffects,
+			contains(this.translucentLoad, target), contains(this.translucentFlip, target),
+			translucentReads, contains(this.translucentAll, target), compositeEffects);
+	}
+
+	private List<PassEffect> passEffects(int from, int to, int target) {
+		List<PassEffect> out = new ArrayList<>(Math.max(0, to - from));
+		for (int i = from; i < to; i++) {
+			out.add(passEffectOf(this.plans[i], target));
+		}
+		return out;
+	}
+
+	private static PassEffect passEffectOf(PassPlan plan, int target) {
+		CompiledProgram pass = plan.pass;
+		boolean active = pass.active();
+		boolean runs = pass.runs();
+		boolean finalPass = pass.finalPass();
+		boolean hasStorage = pass.reflection().buffers().stream().anyMatch(ResourceUse::storage);
+		boolean readsTarget = planTouchesTargetAsRead(plan, target);
+		boolean writesTarget = false;
+		boolean loadsOnWrite = false;
+		boolean flipsTarget = false;
+		if (runs) {
+			List<ColorTarget> outputs = pass.outputs();
+			for (int i = 0; i < plan.targets.length; i++) {
+				if (finalPass && i == 0) {
+					continue;  // final output 0 writes main.texture, not colortex0
+				}
+				if (plan.targets[i] == target) {
+					writesTarget = true;
+					int slot = outputs.get(i).attachment();
+					if (plan.clears[slot] == null) {
+						loadsOnWrite = true;
+					}
+					if (plan.flips[i]) {
+						flipsTarget = !flipsTarget;
+					}
+				}
+			}
+		}
+		return new PassEffect(active, plan.skip, runs, finalPass, hasStorage, readsTarget, writesTarget,
+			loadsOnWrite, flipsTarget);
+	}
+
+	private boolean preDeferredPlansReadSource(int source) {
+		for (PassPlan plan : this.setupPlans) {
+			if (planReadsSource(plan, source)) {
+				return true;
+			}
+		}
+		for (PassPlan plan : this.shadowComps) {
+			if (planReadsSource(plan, source)) {
+				return true;
+			}
+		}
+		for (int i = 0; i < this.firstDeferred; i++) {
+			if (planReadsSource(this.plans[i], source)) {
+				return true;
+			}
+		}
+		return false;
+	}
+
+	private static boolean planReadsSource(PassPlan plan, int source) {
+		if (!plan.pass.active()) {
+			return false;
+		}
+		if (plan.pass.runs()) {
+			for (int t = 0; t < plan.sources.length; t++) {
+				if (plan.sources[t] == source && plan.customIds[t] < 0) {
+					return true;
+				}
+			}
+		}
+		for (KernelPlan k : plan.kernels) {
+			for (int t = 0; t < k.textureSources.length; t++) {
+				if (k.textureSources[t] == source && k.customIds[t] < 0) {
+					return true;
+				}
+			}
+		}
+		return false;
+	}
+
+	private boolean preDeferredPlansTouchTarget(int target) {
+		for (PassPlan plan : this.setupPlans) {
+			if (planTouchesTargetAsRead(plan, target)) {
+				return true;
+			}
+		}
+		for (PassPlan plan : this.shadowComps) {
+			if (planTouchesTargetAsRead(plan, target)) {
+				return true;
+			}
+		}
+		for (int i = 0; i < this.firstDeferred; i++) {
+			if (planTouchesTargetAsRead(this.plans[i], target)) {
+				return true;
+			}
+		}
+		return false;
+	}
+
+	private static boolean planTouchesTargetAsRead(PassPlan plan, int target) {
+		if (!plan.pass.active()) {
+			return false;
+		}
+		int imageCode = ComputeKernel.IMAGE_TARGET + target;
+		if (plan.pass.runs()) {
+			for (int t = 0; t < plan.sources.length; t++) {
+				if (plan.sources[t] == target && plan.customIds[t] < 0) {
+					return true;
+				}
+			}
+			for (int img : plan.imageSources) {
+				if (img == imageCode) {
+					return true;
+				}
+			}
+		}
+		for (KernelPlan k : plan.kernels) {
+			for (int t = 0; t < k.textureSources.length; t++) {
+				if (k.textureSources[t] == target && k.customIds[t] < 0) {
+					return true;
+				}
+			}
+			for (int img : k.imageSources) {
+				if (img == imageCode) {
+					return true;
+				}
+			}
+		}
+		return false;
+	}
+
+	private static boolean contains(int[] values, int target) {
+		for (int v : values) {
+			if (v == target) {
+				return true;
+			}
+		}
+		return false;
 	}
 
 	/**
@@ -861,6 +1296,29 @@ public final class EngineFrame implements AutoCloseable {
 	}
 
 	/**
+	 * Uploads the constant {@code QsDraw} ({@link #passBlock}) slice when required (ADR 0014 F8): when cleanup is on
+	 * and {@link PassBlocks#uploadStamp()} is non-negative, uploads once per stamp (automatically re-uploading after
+	 * any new frame, encoder swap, or mid-frame submit); for {@code -1} stubs, uploads once per head window (reset in
+	 * {@link #endFrameHead()} and at the end of {@link #clearHook}).
+	 */
+	void ensurePassBlock(PassBlocks blocks) {
+		if (!this.framePassCleanup) {
+			this.blocks.upload(this.passBlock, this.passBytes);
+			return;
+		}
+		int stamp = blocks.uploadStamp();
+		if (stamp >= 0) {
+			if (stamp != this.passBlockStamp) {
+				this.blocks.upload(this.passBlock, this.passBytes);
+				this.passBlockStamp = stamp;
+			}
+		} else if (!this.passBlockUploaded) {
+			this.blocks.upload(this.passBlock, this.passBytes);
+			this.passBlockUploaded = true;
+		}
+	}
+
+	/**
 	 * The frame's head (E6; the documented order setup, begin, shadow, shadowcomp, prepare): the setup programs' kernels once
 	 * after a load or a resize, the begin programs' kernels every frame, then the custom images with clearEachFrame are
 	 * zeroed. The engine calls it from the shadow hook, before the shadow pass, on every frame; a frame whose shadow hook
@@ -871,7 +1329,7 @@ public final class EngineFrame implements AutoCloseable {
 			return;
 		}
 		this.headRan = true;
-		this.blocks.upload(this.passBlock, this.passBytes);
+		ensurePassBlock(blocks);
 		if (enc != 0L) {
 			targets.customImages().clearInitial(enc);
 		}
@@ -893,9 +1351,11 @@ public final class EngineFrame implements AutoCloseable {
 	/**
 	 * Closes the frame's head window (E6, finding 12). The engine calls it when its clear hook returns, whether or not the
 	 * frame drew, so the next frame's shadow hook runs the head: a frame whose clear hook returned early leaves no flag set.
+	 * Never clears {@link Targets#depth0ClearPending()} (ADR 0014 F4).
 	 */
 	public void endFrameHead() {
 		this.headRan = false;
+		this.passBlockUploaded = false;
 	}
 
 	/** The programs skipped so far for a storage block with no buffer, one per program (the tests read it). */
@@ -907,15 +1367,26 @@ public final class EngineFrame implements AutoCloseable {
 	 * The clear hook (the frame graph's "clear" pass, a mixin on {@code LevelRenderer.lambda$render$0}; plan.md E4's
 	 * frame-order bullet): the pack targets' clears by E3's rule, the depth targets to 1.0, then the {@code prepare}
 	 * passes. The sky and main passes follow the game's own order. The frame head runs first when no shadow hook did.
+	 * Draws the horizon standalone (direct unit/GPU test callers).
 	 */
 	public void clearHook(long enc, @Nullable Object encoder, Targets targets, PassBlocks blocks) {
+		clearHook(enc, encoder, targets, blocks, false);
+	}
+
+	/**
+	 * The clear hook with optional {@code skipHorizon} (ADR 0014 F1): when {@code skipHorizon} is true, the standalone
+	 * horizon pass is omitted because {@link Engine#afterMainPassOpen()} will draw the horizon inline inside the
+	 * already-open Sky pass.
+	 */
+	public void clearHook(long enc, @Nullable Object encoder, Targets targets, PassBlocks blocks, boolean skipHorizon) {
 		if (!this.headRan) {
 			frameHead(enc, targets, blocks);
 		}
 		this.headRan = false;  // consumed: the next frame's shadow hook runs the head again
 		this.phaseRan = false;
-		this.blocks.upload(this.passBlock, this.passBytes);
+		ensurePassBlock(blocks);
 		this.ops.targetClears(enc, targets);
+		this.deferDepth0ThisFrame = this.deferDepth0Clear && encoder != null;
 		this.ops.depthClears(enc, targets);
 		for (int i = 0; i < this.firstDeferred; i++) {
 			if (this.plans[i].pass.active() && this.plans[i].pass.phase() != Phase.BEGIN) {
@@ -933,10 +1404,23 @@ public final class EngineFrame implements AutoCloseable {
 		}
 		fillMipTargets(enc, this.skyMips, targets);
 		// The horizon (plan.md E4): the directions below the horizon, painted by the pack's gbuffers_skybasic after the
-		// load base is in place; the game's sky pass then loads the picture and draws over it.
-		if (this.horizon != null) {
+		// load base is in place; skipped here when ADR 0014 F1 inlines it into the open Sky pass.
+		if (!skipHorizon && this.horizon != null) {
 			this.horizon.draw(enc, GbufferDelegate.active(), targets, this.gbuffers.sky());
 		}
+		this.ops.endFrame(enc);
+		this.passBlockUploaded = false;
+	}
+
+	/**
+	 * Draws the standalone horizon pass when {@link #clearHook(long, Object, Targets, PassBlocks, boolean)} deferred
+	 * it for an inline Sky pass that did not open (ADR 0014 F1), then closes any encoder opened by the fallback.
+	 */
+	public void flushPendingHorizon(long enc, @Nullable GbufferDelegate delegate, Targets targets) {
+		if (this.horizon == null) {
+			return;
+		}
+		this.horizon.draw(enc, delegate, targets, this.gbuffers.sky());
 		this.ops.endFrame(enc);
 	}
 
@@ -960,6 +1444,7 @@ public final class EngineFrame implements AutoCloseable {
 	public void phaseHook(long enc, @Nullable Object encoder, Targets targets, PassBlocks blocks,
 			@Nullable Runnable solidHand, @Nullable Runnable transparentDistant) {
 		this.phaseRan = true;
+		flushDepth0Clear(enc, targets);
 		if (DrawLog.dumping()) {
 			DrawDumps.point(encoder, enc, targets, "02-opaque-end");
 		}
@@ -1032,6 +1517,7 @@ public final class EngineFrame implements AutoCloseable {
 	 */
 	public void opaqueHook(long enc, @Nullable Object encoder, Targets targets) {
 		if (DrawLog.dumping()) {
+			flushDepth0Clear(enc, targets);
 			DrawDumps.point(null, enc, targets, "01-sky-end");
 		}
 		for (int target : this.carriedOpaque) {
@@ -1042,9 +1528,18 @@ public final class EngineFrame implements AutoCloseable {
 		}
 		fillMipTargets(enc, this.opaqueMips, targets);
 		if (encoder != null) {
+			boolean clearDepth0 = targets.takeDepth0Clear();
 			this.gbuffers.phases().accept(GbufferPhase.OPAQUE);
-			this.ops.split(encoder, fill(this.splitOpaque, this.opaqueOpen, targets), targets.depth(0),
-				targets.mainWidth(), targets.mainHeight());
+			if (clearDepth0 && this.ops instanceof MetalOps) {
+				MetalBridge.splitRenderPass(encoder, fill(this.splitOpaque, this.opaqueOpen, targets), null,
+					targets.depth(0), true, 1.0f, targets.mainWidth(), targets.mainHeight());
+			} else {
+				if (clearDepth0 && enc != 0L && targets.depth(0) != 0L) {
+					clearSingleDepth(enc, targets.depth(0), targets.mainWidth(), targets.mainHeight(), this.depthLabel);
+				}
+				this.ops.split(encoder, fill(this.splitOpaque, this.opaqueOpen, targets), targets.depth(0),
+					targets.mainWidth(), targets.mainHeight());
+			}
 		}
 	}
 
@@ -1072,6 +1567,18 @@ public final class EngineFrame implements AutoCloseable {
 	 */
 	public void compositeHook(long enc, @Nullable Object encoder, Targets targets, Main main, PassBlocks blocks) {
 		boolean copied = false;
+		flushDepth0Clear(enc, targets);
+		if (this.gbuffers.servesWorld() && !this.phaseRan && enc != 0L) {
+			if (!this.clearDepth1Needed && targets.depthWanted(1) && targets.depth(1) != 0L) {
+				clearSingleDepth(enc, targets.depth(1), targets.mainWidth(), targets.mainHeight(), this.depthLabel);
+			}
+			if (!this.clearDepth2Needed && targets.depthWanted(2) && targets.depth(2) != 0L) {
+				clearSingleDepth(enc, targets.depth(2), targets.mainWidth(), targets.mainHeight(), this.depthLabel);
+			}
+			if (!this.clearChunksDumping) {
+				clearSkippedReadSides(enc, targets);
+			}
+		}
 		if (DrawLog.dumping()) {
 			DrawDumps.point(encoder, enc, targets, "05-translucent-end");
 		}
@@ -1135,76 +1642,152 @@ public final class EngineFrame implements AutoCloseable {
 	}
 
 	/**
-	 * Groups allocated clearing targets by live pixel dimensions (max 4 targets = 8 attachments per Metal render pass).
-	 * Called at construction and lazily after any {@link Targets} rebuild so a window resize that separates fixed-size
-	 * and screen-relative targets never leaves mismatched sizes in one clear pass.
+	 * Groups allocated clearing targets by live pixel dimensions within Metal's 8-attachment budget (ADR 0014 F5:
+	 * 1 handle for write-only targets, 2 handles for both-side targets, never splitting a 2-handle target across
+	 * chunks). Also precomputes read-only safety clear chunks for targets whose read clear was skipped ({@code !phaseRan}).
 	 */
-	private void buildClearingChunks(Targets layout) {
+	private void buildClearingChunks(Targets layout, boolean forceBothSides) {
+		boolean[] bothSides = new boolean[Targets.COLOR_TARGETS];
 		java.util.LinkedHashMap<Long, List<Integer>> clearingBySize = new java.util.LinkedHashMap<>();
+		java.util.LinkedHashMap<Long, List<Integer>> skippedReadBySize = new java.util.LinkedHashMap<>();
 		for (int t = 0; t < layout.count(); t++) {
 			if (layout.made(t) && layout.clears(t)) {
+				boolean both = forceBothSides || this.needsReadClear[t];
+				bothSides[t] = both;
 				long sizeKey = (((long) layout.width(t)) << 32) | (layout.height(t) & 0xffffffffL);
 				clearingBySize.computeIfAbsent(sizeKey, k -> new ArrayList<>()).add(t);
+				if (!this.needsReadClear[t]) {
+					skippedReadBySize.computeIfAbsent(sizeKey, k -> new ArrayList<>()).add(t);
+				}
 			}
 		}
 		List<int[]> chunkTargets = new ArrayList<>();
+		List<boolean[]> chunkBoth = new ArrayList<>();
 		List<long[]> chunkHandles = new ArrayList<>();
 		List<float[][]> chunkColors = new ArrayList<>();
 		for (List<Integer> group : clearingBySize.values()) {
-			for (int start = 0; start < group.size(); start += 4) {
-				int inChunk = Math.min(4, group.size() - start);
-				int[] targetsInChunk = new int[inChunk];
-				long[] handlesInChunk = new long[inChunk * 2];
-				float[][] colorsInChunk = new float[inChunk * 2][];
-				for (int i = 0; i < inChunk; i++) {
-					int target = group.get(start + i);
-					targetsInChunk[i] = target;
-					float[] color = layout.clearColor(target);
-					colorsInChunk[i * 2] = color;
-					colorsInChunk[i * 2 + 1] = color;
+			for (int[] targetsInChunk : packClearChunks(group, bothSides)) {
+				boolean[] bothInChunk = new boolean[targetsInChunk.length];
+				int handleCount = 0;
+				for (int i = 0; i < targetsInChunk.length; i++) {
+					bothInChunk[i] = bothSides[targetsInChunk[i]];
+					handleCount += bothInChunk[i] ? 2 : 1;
+				}
+				long[] handlesInChunk = new long[handleCount];
+				float[][] colorsInChunk = new float[handleCount][];
+				int h = 0;
+				for (int i = 0; i < targetsInChunk.length; i++) {
+					float[] color = layout.clearColor(targetsInChunk[i]);
+					colorsInChunk[h++] = color;
+					if (bothInChunk[i]) {
+						colorsInChunk[h++] = color;
+					}
 				}
 				chunkTargets.add(targetsInChunk);
+				chunkBoth.add(bothInChunk);
 				chunkHandles.add(handlesInChunk);
 				chunkColors.add(colorsInChunk);
 			}
 		}
 		this.clearingChunks = chunkTargets.toArray(int[][]::new);
+		this.clearingBothSides = chunkBoth.toArray(boolean[][]::new);
 		this.clearHandles = chunkHandles.toArray(long[][]::new);
 		this.clearColors = chunkColors.toArray(float[][][]::new);
+
+		List<int[]> skipTargets = new ArrayList<>();
+		List<long[]> skipHandles = new ArrayList<>();
+		List<float[][]> skipColors = new ArrayList<>();
+		boolean[] singleSide = new boolean[Targets.COLOR_TARGETS];
+		for (List<Integer> group : skippedReadBySize.values()) {
+			for (int[] targetsInChunk : packClearChunks(group, singleSide)) {
+				long[] handlesInChunk = new long[targetsInChunk.length];
+				float[][] colorsInChunk = new float[targetsInChunk.length][];
+				for (int i = 0; i < targetsInChunk.length; i++) {
+					colorsInChunk[i] = layout.clearColor(targetsInChunk[i]);
+				}
+				skipTargets.add(targetsInChunk);
+				skipHandles.add(handlesInChunk);
+				skipColors.add(colorsInChunk);
+			}
+		}
+		this.skippedReadChunks = skipTargets.toArray(int[][]::new);
+		this.skippedReadHandles = skipHandles.toArray(long[][]::new);
+		this.skippedReadColors = skipColors.toArray(float[][][]::new);
 		this.clearTargets = layout;
+		this.clearChunksDumping = forceBothSides;
 	}
 
 	/**
-	 * The clears of one frame (plan.md E3): both textures of every clearing target, each in the colour the targets hold
-	 * now (colortex0's default is this frame's fog, refreshed before the clear hook).
+	 * The clears of one frame (plan.md E3; ADR 0014 F5): clears both textures of targets requiring a read clear (or
+	 * all clearing targets while {@link DrawLog#dumping()}), and only the write texture of targets proven read-dead.
 	 */
 	private void clears(long enc, Targets targets) {
-		if (targets != this.clearTargets) {
-			buildClearingChunks(targets);
+		boolean dumping = DrawLog.dumping();
+		if (targets != this.clearTargets || dumping != this.clearChunksDumping) {
+			buildClearingChunks(targets, dumping);
 		}
 		for (int c = 0; c < this.clearingChunks.length; c++) {
+			int[] chunk = this.clearingChunks[c];
+			boolean[] both = this.clearingBothSides[c];
 			long[] handles = this.clearHandles[c];
-			for (int i = 0; i < this.clearingChunks[c].length; i++) {
-				int target = this.clearingChunks[c][i];
-				handles[i * 2] = targets.read(target);
-				handles[i * 2 + 1] = targets.write(target);
-				targets.clearColorInto(target, this.clearColors[c][i * 2]);  // both textures of the target share this array
+			float[][] colors = this.clearColors[c];
+			int h = 0;
+			for (int i = 0; i < chunk.length; i++) {
+				int target = chunk[i];
+				targets.clearColorInto(target, colors[h]);  // both attachments share this array when both[i] is true
+				if (both[i]) {
+					handles[h++] = targets.read(target);
+					handles[h++] = targets.write(target);
+				} else {
+					handles[h++] = targets.write(target);
+				}
 			}
-			int rep = this.clearingChunks[c][0];
-			MetalBridge.renderBegin(enc, handles, this.clearColors[c], 0, false, 0, targets.width(rep),
-				targets.height(rep));
+			int rep = chunk[0];
+			MetalBridge.renderBegin(enc, handles, colors, 0, false, 0, targets.width(rep), targets.height(rep));
 			if (c == 0) {
 				ShaderNative.renderLabel(enc, this.clearsLabel);
 			}
-			for (int target : this.clearingChunks[c]) {
+			for (int target : chunk) {
 				targets.bump(target);
 			}
 		}
 	}
 
-	/** Every depth target cleared to the far value 1.0 (the frame's clear hook; plan.md E4, and the DH depth of E7). */
+	/**
+	 * Degenerate {@code !phaseRan} safety clear in {@link #compositeHook} (ADR 0014 F5): clears the read side of any
+	 * target whose read clear was skipped before {@code flipAllGbuffers} / {@code composite} / {@code final} runs.
+	 */
+	private void clearSkippedReadSides(long enc, Targets targets) {
+		if (targets != this.clearTargets) {
+			buildClearingChunks(targets, DrawLog.dumping());
+		}
+		for (int c = 0; c < this.skippedReadChunks.length; c++) {
+			int[] chunk = this.skippedReadChunks[c];
+			long[] handles = this.skippedReadHandles[c];
+			float[][] colors = this.skippedReadColors[c];
+			for (int i = 0; i < chunk.length; i++) {
+				int target = chunk[i];
+				handles[i] = targets.read(target);
+				targets.clearColorInto(target, colors[i]);
+			}
+			int rep = chunk[0];
+			MetalBridge.renderBegin(enc, handles, colors, 0, false, 0, targets.width(rep), targets.height(rep));
+			for (int target : chunk) {
+				targets.bump(target);
+			}
+		}
+	}
+
+	/** Flushes a pending deferred {@code depthtex0} clear to 1.0 if still armed (ADR 0014 F4 safety guard). */
+	private void flushDepth0Clear(long enc, Targets targets) {
+		if (targets.takeDepth0Clear() && enc != 0L && targets.depth(0) != 0L) {
+			clearSingleDepth(enc, targets.depth(0), targets.mainWidth(), targets.mainHeight(), this.depthLabel);
+		}
+	}
+
+	/** Every needed depth target cleared to the far value 1.0, or armed for deferred clear (ADR 0014 F2, F4). */
 	private void depthClears(long enc, Targets targets) {
-		clearDepths(enc, targets, this.depthLabel);
+		clearDepths(enc, targets, this.depthLabel, this.deferDepth0ThisFrame, this.clearDepth1Needed, this.clearDepth2Needed);
 	}
 
 	/**
@@ -1214,13 +1797,24 @@ public final class EngineFrame implements AutoCloseable {
 	 * those passes, so a first pass that loads it never reads undefined memory.
 	 */
 	static void clearDepths(long enc, Targets targets, MemorySegment label) {
-		for (int d = 0; d < Targets.DEPTH_TARGETS; d++) {
-			if (!targets.depthWanted(d)) {
-				continue;
+		clearDepths(enc, targets, label, false, true, true);
+	}
+
+	static void clearDepths(long enc, Targets targets, MemorySegment label, boolean deferDepth0,
+			boolean clearDepth1, boolean clearDepth2) {
+		if (targets.depthWanted(0)) {
+			if (deferDepth0) {
+				targets.armDepth0Clear();
+			} else {
+				targets.takeDepth0Clear();
+				clearSingleDepth(enc, targets.depth(0), targets.mainWidth(), targets.mainHeight(), label);
 			}
-			MetalBridge.renderBegin(enc, NO_TEXTURES, NO_CLEARS, targets.depth(d), true, 1.0f, targets.mainWidth(),
-				targets.mainHeight());
-			ShaderNative.renderLabel(enc, label);
+		}
+		if (targets.depthWanted(1) && clearDepth1) {
+			clearSingleDepth(enc, targets.depth(1), targets.mainWidth(), targets.mainHeight(), label);
+		}
+		if (targets.depthWanted(2) && clearDepth2) {
+			clearSingleDepth(enc, targets.depth(2), targets.mainWidth(), targets.mainHeight(), label);
 		}
 		if (targets.overlayDepth() != 0) {
 			MetalBridge.renderBegin(enc, NO_TEXTURES, NO_CLEARS, targets.overlayDepth(), true, 0.0f, targets.mainWidth(),
@@ -1231,10 +1825,13 @@ public final class EngineFrame implements AutoCloseable {
 			return;
 		}
 		for (int d = 0; d < Targets.DISTANT_DEPTH_TARGETS; d++) {
-			MetalBridge.renderBegin(enc, NO_TEXTURES, NO_CLEARS, targets.distantDepth(d), true, 1.0f, targets.mainWidth(),
-				targets.mainHeight());
-			ShaderNative.renderLabel(enc, label);
+			clearSingleDepth(enc, targets.distantDepth(d), targets.mainWidth(), targets.mainHeight(), label);
 		}
+	}
+
+	private static void clearSingleDepth(long enc, long depthHandle, int width, int height, MemorySegment label) {
+		MetalBridge.renderBegin(enc, NO_TEXTURES, NO_CLEARS, depthHandle, true, 1.0f, width, height);
+		ShaderNative.renderLabel(enc, label);
 	}
 
 	/**
@@ -1784,8 +2381,8 @@ public final class EngineFrame implements AutoCloseable {
 			return;
 		}
 		// Every pass binds the pass block (gl_TextureMatrix[0], gl_NormalMatrix, the inverses). clearHook uploads it for the
-		// camera's frame, which runs after the shadow frame; these passes run before that, so they upload it here (E5 review item 2).
-		this.blocks.upload(this.passBlock, this.passBytes);
+		// camera's frame, which runs after the shadow frame; these passes run before that, so ensure it is uploaded (E5, ADR 0014 F8).
+		ensurePassBlock(blocks);
 		for (PassPlan plan : this.shadowComps) {
 			if (plan.pass.active()) {
 				runPass(enc, plan, targets, null, blocks);

@@ -63,6 +63,12 @@ import org.junit.jupiter.api.Test;
  * {@code particles_*}, {@code clouds_flat}, {@code text_world*}, {@code beacon_beam__*},
  * {@code additive_visual_effect__*}, plus Sodium 0.9.4+mc26.4's {@code sodium:pipeline/terrain_*} and vanilla
  * vertex-pulling {@code minecraft:pipeline/terrain_*} / {@code sky_occluder}).
+ * <p>Combined entity/item+glint fix: both digests ({@code mcms-classes} and {@code complementary-overworld}) were
+ * re-derived after routing the 7 combined entity/item+glint pipelines ({@code entity_solid_glint},
+ * {@code entity_armor_cutout_no_cull_glint}, {@code armor_cutout_no_cull_glint}, {@code item_cutout_glint},
+ * {@code item_cutout_glint_special}, {@code item_translucent_glint}, {@code item_translucent_glint_special}) to their
+ * base entity/item and shadow chains with a companion {@code gbuffers_armor_glint} overlay instead of standalone
+ * {@code armor_glint} with no shadow.
  */
 @Tag("gpu")
 class GbufferRoutingGpuTest {

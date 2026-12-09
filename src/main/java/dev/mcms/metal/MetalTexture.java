@@ -3,6 +3,7 @@
  * Copyright Noah Dunnagan, Apache License 2.0. Changed by MC Metal Shaders, 2026-10-11: package renamed to dev.mcms.metal; cut the -Dmcopt.metal.residentAnim residency fields.
  * 2026-10-13 (M5, spec S4): -Dmcms.metal.textureLog logs each close (MetalDevice.createTexture logs each creation).
  * E10 (ADR 0006): the shaderWrite flag went with the Vitrail integration that set and read it.
+ * 2026-12-09: reference-count active views so closing a GpuTexture while a GpuTextureView is still live defers releasing the MTLTexture until the last view closes (matching OpenGL and Vulkan in Minecraft 26.4).
  */
 package dev.mcms.metal;
 
@@ -22,6 +23,8 @@ class MetalTexture extends BaseGpuTexture {
 	long encLastBind = -1000;
 	private final MetalEncoder encoder;
 	private boolean closed;
+	private int views;
+	private boolean released;
 
 	/**
 	 * A clear that hasn't touched memory yet. Tile GPUs pay a full framebuffer write for a standalone clear and another
@@ -40,6 +43,31 @@ class MetalTexture extends BaseGpuTexture {
 		return this.pendingColorClear != null || !Double.isNaN(this.pendingDepthClear);
 	}
 
+	void addView() {
+		this.views++;
+	}
+
+	void removeView() {
+		if (this.views <= 0) {
+			throw new IllegalStateException("Too many views removed from texture");
+		}
+		this.views--;
+		this.releaseIfUnused();
+	}
+
+	boolean isReleased() {
+		return this.released;
+	}
+
+	private void releaseIfUnused() {
+		if (this.closed && this.views == 0 && !this.released) {
+			this.released = true;
+			this.encoder.dropPendingClear(this);
+			if (LOG) System.out.println("mcms-metal texture: - " + Long.toHexString(this.handle));
+			this.encoder.releaseLater(this.handle);
+		}
+	}
+
 	@Override
 	public boolean isClosed() {
 		return this.closed;
@@ -49,8 +77,7 @@ class MetalTexture extends BaseGpuTexture {
 	public void close() {
 		if (!this.closed) {
 			this.closed = true;
-			if (LOG) System.out.println("mcms-metal texture: - " + Long.toHexString(this.handle));
-			this.encoder.releaseLater(this.handle);
+			this.releaseIfUnused();
 		}
 	}
 
@@ -62,10 +89,18 @@ class MetalTexture extends BaseGpuTexture {
 
 		View(MetalEncoder encoder, MetalTexture texture, int baseMip, int mips) {
 			super(texture, baseMip, mips);
+			if (texture.isClosed()) {
+				throw new IllegalArgumentException("Can't create texture view with closed texture");
+			}
 			this.encoder = encoder;
 			// A view of the whole texture is the texture itself; only sub-ranges need a real MTLTexture view.
 			this.ownsHandle = baseMip != 0 || mips != texture.getMipLevels();
-			this.handle = this.ownsHandle ? Native.textureView(texture.handle, baseMip, mips) : texture.handle;
+			long viewHandle = this.ownsHandle ? Native.textureView(texture.handle, baseMip, mips) : texture.handle;
+			if (this.ownsHandle && viewHandle == 0) {
+				throw new IllegalStateException("Couldn't create texture view for " + texture.getLabel());
+			}
+			this.handle = viewHandle;
+			texture.addView();
 		}
 
 		MetalTexture metalTexture() {
@@ -74,7 +109,7 @@ class MetalTexture extends BaseGpuTexture {
 
 		@Override
 		public boolean isClosed() {
-			return this.closed || this.texture().isClosed();
+			return this.closed;
 		}
 
 		@Override
@@ -82,6 +117,7 @@ class MetalTexture extends BaseGpuTexture {
 			if (!this.closed) {
 				this.closed = true;
 				if (this.ownsHandle) this.encoder.releaseLater(this.handle);
+				this.metalTexture().removeView();
 			}
 		}
 	}

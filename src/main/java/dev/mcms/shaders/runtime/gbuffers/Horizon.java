@@ -5,6 +5,8 @@ import com.mojang.blaze3d.pipeline.RenderPipeline;
 import com.mojang.renderpearl.api.buffers.GpuBuffer;
 import com.mojang.renderpearl.api.buffers.GpuBufferSlice;
 import com.mojang.renderpearl.api.pipeline.BindGroupLayout;
+import com.mojang.renderpearl.api.pipeline.CompareOp;
+import com.mojang.renderpearl.api.pipeline.DepthStencilState;
 import dev.mcms.metal.MetalBridge;
 import dev.mcms.shaders.runtime.EngineSlots;
 import dev.mcms.shaders.runtime.Targets;
@@ -75,6 +77,8 @@ public final class Horizon implements AutoCloseable {
 	}
 
 	private final List<BindGroupLayout.UniformDescription> uniforms;
+	/** Whether {@link #PIPELINE} neither writes nor tests depth, allowing inline draws in the depth-bearing Sky pass (ADR 0014 F1). */
+	private final boolean skyDiscDepthFree;
 	private final FrameUniforms frame;
 	private final Slot[] slots = new Slot[SLOTS];
 	private final float[] fan = new float[3 * VERTICES];
@@ -95,7 +99,10 @@ public final class Horizon implements AutoCloseable {
 	 * @param frame       the frame's uniforms (the view rotation, far plane and fog colour the draw reads)
 	 */
 	public Horizon(long ctx, List<RenderPipeline> gamePipelines, int groups, FrameUniforms frame) {
-		this.uniforms = skyUniforms(gamePipelines);
+		RenderPipeline skyDisc = skyPipeline(gamePipelines);
+		this.uniforms = skyDisc.getBindGroupLayouts().stream().flatMap(group -> group.uniforms().stream()).toList();
+		DepthStencilState ds = skyDisc.getDepthStencilState();
+		this.skyDiscDepthFree = ds == null || (!ds.writeDepth() && ds.depthTest() == CompareOp.ALWAYS_PASS);
 		this.frame = frame;
 		this.colours = new long[groups][];
 		Object owner = MetalBridge.bufferOwner(ctx);
@@ -104,14 +111,74 @@ public final class Horizon implements AutoCloseable {
 		}
 	}
 
-	/** The uniform descriptions of the game's sky pipeline, in its bind-group order (the delegate's select takes them). */
-	private static List<BindGroupLayout.UniformDescription> skyUniforms(List<RenderPipeline> gamePipelines) {
+	/** The game's sky disc pipeline, looked up by its location. */
+	private static RenderPipeline skyPipeline(List<RenderPipeline> gamePipelines) {
 		for (RenderPipeline pipeline : gamePipelines) {
 			if (pipeline.getLocation().toString().equals(PIPELINE)) {
-				return pipeline.getBindGroupLayouts().stream().flatMap(group -> group.uniforms().stream()).toList();
+				return pipeline;
 			}
 		}
 		throw new IllegalStateException("the game has no " + PIPELINE + " pipeline: the horizon cannot be drawn");
+	}
+
+	/**
+	 * Whether the horizon draw can run inline inside the already-open depth-bearing Sky pass (ADR 0014 F1): the sky
+	 * disc pipeline must not write or test depth, the sky phase must have group-0 colour attachments, and the resolved
+	 * {@link #PIPELINE} plan must be a {@link GbufferPlans.PackVariant} on attachment group 0 in {@link GbufferPhase#SKY}.
+	 */
+	public boolean canInline(@Nullable GbufferDelegate delegate, PhaseTargets sky) {
+		if (this.closed || !this.skyDiscDepthFree || delegate == null || sky.groups()[0].length == 0) {
+			return false;
+		}
+		GbufferDelegate.Resolved pipeline = skyPipelineOf(delegate);
+		return pipeline != null && pipeline.plan != null
+			&& pipeline.plan.variant(PassKind.GBUFFERS, GbufferPhase.SKY) instanceof GbufferPlans.PackVariant pack
+			&& pack.group() == 0;
+	}
+
+	/**
+	 * Draws the horizon inline inside an already-open Sky render pass (ADR 0014 F1). Does not open a render pass and
+	 * does not call {@link GbufferDelegate#begin}, {@link GbufferDelegate#end}, or {@link GbufferDelegate#notePass},
+	 * leaving the open Sky pass and its splitter intact for {@code SkyRenderer.render}.
+	 */
+	public void drawInOpenPass(long enc, GbufferDelegate delegate) {
+		if (this.closed) {
+			return;
+		}
+		GbufferDelegate.Resolved pipeline = skyPipelineOf(delegate);
+		if (pipeline == null || pipeline.plan == null
+				|| !(pipeline.plan.variant(PassKind.GBUFFERS, GbufferPhase.SKY) instanceof GbufferPlans.PackVariant)) {
+			return;
+		}
+		Slot slot = prepareSlot();
+		delegate.reversedDepth(false);
+		delegate.applyCameraEffects(true);
+		int[] bound = delegate.select(enc, pipeline, null, this.uniforms);
+		if (bound != null) {
+			delegate.uniform(enc, TRANSFORMS, slot.transformsSlice);
+			MetalBridge.vertexBuffer(enc, EngineSlots.VERTEX_DATA, MetalBridge.bufferHandle(slot.vertices), 0);
+			if (delegate.beforeDraw(enc)) {
+				MetalBridge.renderDraw(enc, VERTICES, 1, 0, 0);
+			}
+		}
+	}
+
+	/** Updates and returns the next ring slot's transforms and horizon fan vertices. */
+	private Slot prepareSlot() {
+		Slot slot = this.slots[this.next];
+		this.next = (this.next + 1) % SLOTS;
+		this.frame.viewRotation(this.modelView);
+		this.frame.fogColor(this.fog);
+		double far = this.frame.farPlane();
+		if (slot.far != far) {
+			HorizonGeometry.fan(far, HorizonGeometry.SEGMENTS, this.fan);
+			for (int i = 0; i < this.fan.length; i++) {
+				slot.vertexMemory.setAtIndex(ValueLayout.JAVA_FLOAT, i, this.fan[i]);
+			}
+			slot.far = far;
+		}
+		writeTransforms(slot);
+		return slot;
 	}
 
 	/**
@@ -135,19 +202,7 @@ public final class Horizon implements AutoCloseable {
 		}
 		int group = pack.group();
 		int[] layout = sky.groups()[group];
-		Slot slot = this.slots[this.next];
-		this.next = (this.next + 1) % SLOTS;
-		this.frame.viewRotation(this.modelView);
-		this.frame.fogColor(this.fog);
-		double far = this.frame.farPlane();
-		if (slot.far != far) {
-			HorizonGeometry.fan(far, HorizonGeometry.SEGMENTS, this.fan);
-			for (int i = 0; i < this.fan.length; i++) {
-				slot.vertexMemory.setAtIndex(ValueLayout.JAVA_FLOAT, i, this.fan[i]);
-			}
-			slot.far = far;
-		}
-		writeTransforms(slot);
+		Slot slot = prepareSlot();
 		long[] colours = this.colours[group];
 		if (colours == null) {
 			colours = new long[layout.length];

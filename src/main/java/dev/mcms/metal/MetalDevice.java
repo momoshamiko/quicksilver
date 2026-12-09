@@ -114,6 +114,11 @@ final class MetalDevice implements GpuDeviceBackend {
 		return String.format(Locale.ROOT, "%.2f", bytes / (double) (1L << 30));
 	}
 
+	/** Device limits reported to RenderPearl for Metal (exposed for unit tests). */
+	static DeviceLimits limits(long maxBufferLength) {
+		return new DeviceLimits(16, 256, 16384, maxBufferLength, Integer.MAX_VALUE, Integer.MAX_VALUE, 1 << 27);
+	}
+
 	MetalDevice() throws BackendCreationException {
 		try (MemoryStack stack = MemoryStack.stackPush()) {
 			long name = stack.nmalloc(1, 256), err = stack.nmalloc(1, 1024);
@@ -124,8 +129,8 @@ final class MetalDevice implements GpuDeviceBackend {
 			this.arenaReserve = reserve.bytes();
 			LOG.info("Sodium arena reserve {} bytes: {}", reserve.bytes(), reserve.reason());
 			this.info = new DeviceInfo(
-				MemoryUtil.memUTF8(name), "Apple", "Metal (Quicksilver 0.3.0, from mcopt 0.3.0-alpha.2)", true, "Metal", 1.0F,
-				new DeviceLimits(16, 256, 16384, Native.maxBufferLength(this.ctx), Integer.MAX_VALUE, 8, 1 << 27),
+				MemoryUtil.memUTF8(name), "Apple", "Metal (Quicksilver 0.3.1, from mcopt 0.3.0-alpha.2)", true, "Metal", 1.0F,
+				limits(Native.maxBufferLength(this.ctx)),
 				// Every multi-draw form is a native loop of Metal draws, so all of them are "supported".
 				new DeviceFeatures(false, true, true, true, true, true, true, true, true),
 				Set.of(),

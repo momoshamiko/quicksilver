@@ -265,6 +265,10 @@ public final class Engine {
 	private boolean worldDrawn;
 	/** Whether the open main pass began in SKY phase and still needs the in-pass opaque transition before executeSolid. */
 	private boolean skyPendingOpaque;
+	/** Whether the horizon draw was deferred from clearHook into the open Sky pass (ADR 0014 F1). */
+	private boolean horizonPending;
+	/** Whether a dropped deferred inline horizon warning was already logged this session. */
+	private boolean droppedHorizonLogged;
 	/** Per gbuffers phase (by ordinal) and attachment group: the group's layout in attachment order, and the write handles it hands out. */
 	private int[][][] phaseLayouts = new int[GbufferPhase.values().length][][];
 	private long[][][] phaseHandles = new long[GbufferPhase.values().length][][];
@@ -846,13 +850,22 @@ public final class Engine {
 	 * set is active.
 	 */
 	public void clearHook() {
+		clearHook(false);
+	}
+
+	/**
+	 * The frame-graph clear hook with {@code skyInMain} (ADR 0014 F1): when true and the horizon can inline into the
+	 * open Sky pass, omits the standalone horizon pass so {@link #afterMainPassOpen()} draws it inside the Sky pass.
+	 */
+	public void clearHook(boolean skyInMain) {
 		this.skyPendingOpaque = false;
+		this.horizonPending = false;
 		if (this.redirector != null) {
 			this.redirector.skyInMain(false);
 		}
 		EngineFrame frame = this.frame;
 		try {
-			drawClearHook();
+			drawClearHook(skyInMain);
 		} finally {
 			if (frame != null) {
 				frame.endFrameHead();  // the frame's head window closes whether or not this hook drew (EngineFrame.endFrameHead)
@@ -860,8 +873,8 @@ public final class Engine {
 		}
 	}
 
-	/** The clear hook's work: {@link #clearHook} runs it and then closes the frame's head window. */
-	private void drawClearHook() {
+	/** The clear hook's work: {@link #clearHook(boolean)} runs it and then closes the frame's head window. */
+	private void drawClearHook(boolean skyInMain) {
 		Targets targets = this.targets;
 		EngineFrame frame = this.frame;
 		FrameUniforms uniforms = this.frameUniforms;
@@ -879,7 +892,10 @@ public final class Engine {
 		}
 		this.passBlocks.beginFrame(encoder);
 		targets.refreshFogClear(uniforms);  // colortex0's default clear: this frame's fog colour (plan.md E4)
-		frame.clearHook(MetalBridge.enc(encoder), encoder, targets, this.passBlocks);
+		boolean inlineHorizon = frame.framePassCleanup() && skyInMain && this.horizon != null
+			&& this.horizon.canInline(this.delegate, frame.skyTargets());
+		this.horizonPending = inlineHorizon;
+		frame.clearHook(MetalBridge.enc(encoder), encoder, targets, this.passBlocks, inlineHorizon);
 	}
 
 	/**
@@ -1010,6 +1026,7 @@ public final class Engine {
 	public void beginMainPass(boolean skyInMain) {
 		if (!this.worldDrawn || this.state != State.ACTIVE || this.targets == null || this.frame == null) {
 			this.skyPendingOpaque = false;
+			this.horizonPending = false;
 			if (this.redirector != null) {
 				this.redirector.skyInMain(false);
 			}
@@ -1025,7 +1042,38 @@ public final class Engine {
 			if (this.redirector != null) {
 				this.redirector.skyInMain(false);
 			}
+			if (this.horizonPending) {
+				this.horizonPending = false;
+				Object encoder = backend();
+				if (encoder != null && !MetalBridge.inRenderPass(encoder)) {
+					this.frame.flushPendingHorizon(MetalBridge.enc(encoder), this.delegate, this.targets);
+				} else {
+					warnDroppedHorizon("beginMainPass(false)");
+				}
+			}
 			opaqueHook();
+		}
+	}
+
+	/**
+	 * Called immediately after {@code LevelRenderer.lambda$addMainPass$0} opens its main render pass (ADR 0014 F1).
+	 * When the horizon was deferred from {@link #clearHook(boolean)} and the main pass opened on {@link GbufferPhase#SKY},
+	 * draws the horizon inline inside the open Sky pass before {@code SkyRenderer.render}.
+	 */
+	public void afterMainPassOpen() {
+		if (!this.skyPendingOpaque || !this.horizonPending) {
+			return;
+		}
+		Horizon horizon = this.horizon;
+		GbufferDelegate delegate = this.delegate;
+		if (!this.worldDrawn || this.state != State.ACTIVE || horizon == null || delegate == null) {
+			this.horizonPending = false;
+			return;
+		}
+		Object encoder = backend();
+		if (encoder != null && MetalBridge.inRenderPass(encoder) && delegate.phase() == GbufferPhase.SKY) {
+			this.horizonPending = false;
+			horizon.drawInOpenPass(MetalBridge.enc(encoder), delegate);
 		}
 	}
 
@@ -1035,6 +1083,17 @@ public final class Engine {
 	 * the open pass onto the opaque phase's attachments.
 	 */
 	public void opaqueHookInPass() {
+		if (this.horizonPending) {
+			this.horizonPending = false;
+			if (this.worldDrawn && this.state == State.ACTIVE && this.targets != null && this.frame != null) {
+				Object encoder = backend();
+				if (encoder != null && !MetalBridge.inRenderPass(encoder)) {
+					this.frame.flushPendingHorizon(MetalBridge.enc(encoder), this.delegate, this.targets);
+				} else {
+					warnDroppedHorizon("opaqueHookInPass");
+				}
+			}
+		}
 		if (!this.skyPendingOpaque) {
 			return;
 		}
@@ -1054,6 +1113,13 @@ public final class Engine {
 		}
 		long enc = MetalBridge.enc(encoder);
 		frame.opaqueHook(enc, encoder, targets);
+	}
+
+	private void warnDroppedHorizon(String hook) {
+		if (!this.droppedHorizonLogged) {
+			this.droppedHorizonLogged = true;
+			LOG.warn("[mcms-shaders] deferred inline horizon was still pending at {} and could not be drawn (further occurrences suppressed)", hook);
+		}
 	}
 
 	/**
@@ -1289,6 +1355,11 @@ public final class Engine {
 		}
 
 		@Override
+		public int uploadStamp() {
+			return this.stamp;
+		}
+
+		@Override
 		public long @Nullable [] frameBlock(String program) {
 			if (Engine.this.frameUniforms == null || Engine.this.frameBytes == null) {
 				return null;
@@ -1499,6 +1570,8 @@ public final class Engine {
 			this.horizon.close();  // the horizon's buffers die with the takeover (the frame no longer draws it)
 			this.horizon = null;
 		}
+		this.horizonPending = false;
+		this.skyPendingOpaque = false;
 		this.plans = null;  // the active set owns its plans: they are released with the set (releaseSet)
 		this.worldDrawn = false;
 		if (this.frame != null) {
@@ -2269,7 +2342,8 @@ public final class Engine {
 			return;
 		}
 		this.targets.release();
-		Targets rebuilt = newTargets(set, this.model, width, height, ctx, images, this.distantActive);
+		Targets rebuilt = newTargets(set, this.model, width, height, ctx, images, this.distantActive,
+			EngineFrame.FRAME_PASS_CLEANUP);
 		if (scale != 1f) {
 			rebuilt.wantUpscale(mainFormat);
 		}
@@ -2402,7 +2476,7 @@ public final class Engine {
 
 	/** The targets of a set at a size: the depth copies exist where a program of the set reads them (no Distant Horizons depth). */
 	static Targets newTargets(DimensionSet set, PackModel model, int width, int height, long ctx) {
-		return newTargets(set, model, width, height, ctx, false);
+		return newTargets(set, model, width, height, ctx, false, EngineFrame.FRAME_PASS_CLEANUP);
 	}
 
 	/**
@@ -2410,19 +2484,29 @@ public final class Engine {
 	 * session, so the engine owns its depth).
 	 */
 	static Targets newTargets(DimensionSet set, PackModel model, int width, int height, long ctx, boolean distant) {
+		return newTargets(set, model, width, height, ctx, distant, EngineFrame.FRAME_PASS_CLEANUP);
+	}
+
+	/**
+	 * The targets of a set at a size with explicit ADR 0014 {@code framePassCleanup} arm (F3: built-reflection depth
+	 * gating vs raw regex fallback).
+	 */
+	static Targets newTargets(DimensionSet set, PackModel model, int width, int height, long ctx, boolean distant,
+			boolean framePassCleanup) {
 		return newTargets(set, model, width, height, ctx, CustomImages.create(ctx, model.properties().images(), width, height),
-			distant);
+			distant, framePassCleanup);
 	}
 
 	/** The set's targets at a size, with the custom images already made at that size (a resize keeps the fixed ones). */
 	private static Targets newTargets(DimensionSet set, PackModel model, int width, int height, long ctx,
-			CustomImages images, boolean distant) {
+			CustomImages images, boolean distant, boolean framePassCleanup) {
+		boolean depth1 = (framePassCleanup ? set.readsDepth(1) : readsTexture(set.dimension(), "depthtex1")) || distant;
+		boolean depth2 = framePassCleanup ? set.readsDepth(2) : readsTexture(set.dimension(), "depthtex2");
 		Targets targets = new Targets(set.dimension().union(), model.properties().bufferSizes(), set.usedTargets(),
 			set.imageTargets(),
 			// depthtex1 is the solid depth (after the solid hand, before the translucents): dh_water reads it as depthtex0 (the
 			// solid depth Iris gives it), so the copy exists whenever DH is served.
-			readsTexture(set.dimension(), "depthtex1") || distant, readsTexture(set.dimension(), "depthtex2"), width, height,
-			Targets.engineTextures(ctx), null, images);
+			depth1, depth2, width, height, Targets.engineTextures(ctx), null, images);
 		targets.wantDistantDepth(distant);
 		return targets;
 	}
@@ -2539,9 +2623,15 @@ public final class Engine {
 				return plans != null && (phase == GbufferPhase.DISTANT ? plans.servesDistant()
 					: phase == GbufferPhase.TRANSLUCENT && plans.servesDistantWater());
 			}
+
+			@Override
+			public boolean takeDepth0Clear() {
+				Targets t = Engine.this.targets;
+				return t != null && t.takeDepth0Clear();
+			}
 		};
 		this.redirector = new EngineRedirector(colours, this.targets.depth(0), this.targets.distantDepth(0), width, height,
-			shadowColours, this.delegate);
+			shadowColours, this.delegate, EngineFrame.FRAME_PASS_CLEANUP);
 		this.redirector.mainColour(this.mainView);
 		this.redirector.overlayDepth(this.targets.overlayDepth());  // ADR 0008: 0 at scale 1 keeps the passes' own depth
 		MetalHooks.setRedirector(this.redirector);
