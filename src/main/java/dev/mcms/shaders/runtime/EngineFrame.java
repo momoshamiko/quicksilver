@@ -1516,6 +1516,15 @@ public final class EngineFrame implements AutoCloseable {
 	 * pass onto the opaque phase's attachments after the sky-to-opaque copies and mip refills.
 	 */
 	public void opaqueHook(long enc, @Nullable Object encoder, Targets targets) {
+		opaqueHook(enc, encoder, targets, null);
+	}
+
+	/**
+	 * The opaque phase's begin with an optional Distant Horizons opaque terrain callback ({@code opaqueDistant},
+	 * ADR 0015). Runs {@code opaqueDistant} after the sky-to-opaque copies and opaque mip refills, and before switching
+	 * the delegate to {@link GbufferPhase#OPAQUE} and splitting the open render pass onto opaque attachments.
+	 */
+	public void opaqueHook(long enc, @Nullable Object encoder, Targets targets, @Nullable Runnable opaqueDistant) {
 		if (DrawLog.dumping()) {
 			flushDepth0Clear(enc, targets);
 			DrawDumps.point(null, enc, targets, "01-sky-end");
@@ -1527,6 +1536,9 @@ public final class EngineFrame implements AutoCloseable {
 			this.ops.loadCopy(enc, targets, target);
 		}
 		fillMipTargets(enc, this.opaqueMips, targets);
+		if (opaqueDistant != null) {
+			opaqueDistant.run();
+		}
 		if (encoder != null) {
 			boolean clearDepth0 = targets.takeDepth0Clear();
 			this.gbuffers.phases().accept(GbufferPhase.OPAQUE);

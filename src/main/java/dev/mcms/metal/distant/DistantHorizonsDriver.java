@@ -17,7 +17,7 @@ import org.slf4j.LoggerFactory;
 
 /**
  * The Distant Horizons calls of the shader engine (plan.md E7, "Distant Horizons, as built"). Everything here touches DH's classes, so
- * it runs only while Distant Horizons 3.3.4 or 3.4.0 runs: the engine calls it only when
+ * it runs only while Distant Horizons 3.4.0 or 3.4.1 runs: the engine calls it only when
  * {@link dev.mcms.shaders.runtime.distant.DistantHorizonsRuntime#active()}, and the mixins that call it are gated to those versions
  * ({@code McmsMetalMixinPlugin}).
  *
@@ -136,6 +136,13 @@ public final class DistantHorizonsDriver {
 				state.mcProjectionMatrix = savedProjection;
 				state.mcModelViewMatrix = savedModelView;
 			}
+			if (!transparent) {
+				// ADR 0015: DH 3.4.1's copyToMcTexture marks BlazeDhMcCompositeRenderer pending for MC's
+				// executeClassicTransparency / executeOit hooks. While Quicksilver serves DH through the pack's
+				// G-buffer, clear the pending composite so DH never draws mc_composite_reverse_z into the pack pass.
+				// Isolated in a lazy holder so DH 3.4.0 (which lacks BlazeDhMcCompositeRenderer) stays link-safe.
+				clearPendingMcComposite();
+			}
 		}
 		return true;
 	}
@@ -213,5 +220,23 @@ public final class DistantHorizonsDriver {
 	/** DH's render distance in blocks: its radius in chunks, 16 blocks each. */
 	private static int renderDistanceBlocks() {
 		return Config.Client.Advanced.Graphics.Quality.lodChunkRenderDistanceRadius.get() * 16;
+	}
+
+	/** Clears DH 3.4.1's pending MC composite draw when present, without eagerly linking the class on DH 3.4.0. */
+	private static void clearPendingMcComposite() {
+		try {
+			McCompositeClear.clear();
+		} catch (LinkageError ignored) {
+			// DH 3.4.0 has no BlazeDhMcCompositeRenderer.
+		}
+	}
+
+	private static final class McCompositeClear {
+		private McCompositeClear() {
+		}
+
+		static void clear() {
+			com.seibel.distanthorizons.common.render.blaze.apply.BlazeDhMcCompositeRenderer.INSTANCE.clearPending();
+		}
 	}
 }

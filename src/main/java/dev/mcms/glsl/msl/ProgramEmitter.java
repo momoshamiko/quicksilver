@@ -188,7 +188,9 @@ public final class ProgramEmitter {
 
 	/**
 	 * Emits a block struct: each member at its byte offset (padding fills the gaps), a vec3 member packed. A member
-	 * whose Metal layout would differ from the GLSL layout (a bool, an array or matrix stride) is an error.
+	 * whose Metal layout would differ from the GLSL layout is an error: a bool array or bool vector (one-byte
+	 * components in Metal, four in GLSL), an array or matrix stride, and a matrix Metal would read transposed
+	 * (row_major, refused where the block is registered).
 	 */
 	private void defineBlock(StructType st, long[] offsets, Layouts.Std std) {
 		String name = MslTypes.structName(st);
@@ -218,7 +220,10 @@ public final class ProgramEmitter {
 			// The member's GLSL size: an array of structs takes the block rule's stride, not Metal's natural one.
 			cursor = off + (std == null ? Layouts.mslSize(f.type(), packed) : Layouts.size(f.type(), std));
 			if (std != null) {
-				checkStride(name, f, std);
+				// One reason a member cannot be mirrored is enough: the bool size is the cause, a stride is the symptom.
+				if (!checkBoolLayout(name, f)) {
+					checkStride(name, f, std);
+				}
 			}
 		}
 		if (std != null) {
@@ -247,9 +252,12 @@ public final class ProgramEmitter {
 		};
 	}
 
-	/** An array or matrix whose GLSL stride differs from Metal's cannot be mirrored (a float array under std140). */
+	/**
+	 * An array or matrix whose GLSL stride differs from Metal's cannot be mirrored (a float array under std140). A
+	 * runtime-sized array's count is unknown, but its element stride follows the same rule.
+	 */
 	private void checkStride(String block, StructField f, Layouts.Std std) {
-		if (f.type() instanceof ArrayType at && at.size() != null) {
+		if (f.type() instanceof ArrayType at) {
 			long glsl = Layouts.arrayStride(at.element(), std);
 			long metal = at.element() instanceof StructType st
 				? structSizes.getOrDefault(MslTypes.structName(st), -1L)
@@ -262,6 +270,47 @@ public final class ProgramEmitter {
 			blockError(block, f.name(), "a std140 mat" + m.cols() + "x2 has 16-byte columns; Metal's are 8");
 		}
 	}
+
+	/**
+	 * A bool array or bool vector (at any array depth) cannot be mirrored: GLSL gives a bool four bytes and Metal gives
+	 * it one, so the member's size and every later member's offset would differ. A scalar bool is remapped to a
+	 * four-byte int instead (memberDecl). Returns true when it refused the member.
+	 */
+	private boolean checkBoolLayout(String block, StructField f) {
+		GlslType element = f.type();
+		boolean array = false;
+		while (element instanceof ArrayType a) {
+			element = a.element();
+			array = true;
+		}
+		if (element instanceof VectorType v && v.component() == ScalarKind.BOOL) {
+			blockError(block, f.name(), "a " + v + " member takes one byte a component in Metal and four in GLSL");
+			return true;
+		}
+		if (array && element instanceof ScalarType s && s.kind() == ScalarKind.BOOL) {
+			blockError(block, f.name(), "a bool takes one byte in Metal and four in GLSL, so a bool array's stride"
+				+ " differs");
+			return true;
+		}
+		return false;
+	}
+
+	/**
+	 * Refuses a block member whose matrices Metal would read transposed (GLSL 4.60 section 4.4.5: row_major makes a
+	 * matrix's rows contiguous; MSL stores every matrix by column, and a non-square one also takes another size). One
+	 * refusal per program: a block declared in two stages is one struct, and the other block errors are keyed the same
+	 * way (blockNames).
+	 */
+	void rowMajorError(StructType block, String field) {
+		if (!rowMajorRefused.add(MslTypes.structName(block) + "." + field)) {
+			return;
+		}
+		blockError(MslTypes.structName(block), field, "row_major: Metal reads a matrix column-major, so this member"
+			+ " would read transposed");
+	}
+
+	/** The block members already refused for row_major, so a block two stages declare is reported once. */
+	private final Set<String> rowMajorRefused = new LinkedHashSet<>();
 
 	private void blockError(String block, String field, String why) {
 		diagnostics.add(new Diagnostic(Diagnostic.Severity.ERROR, "block", null, "block-layout",

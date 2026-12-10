@@ -13,8 +13,8 @@ import java.util.List;
 import java.util.Map;
 
 /**
- * The combined image samplers a SPIR-V module declares, read off its words: binding, whether the image is a depth image, and
- * whether the module ever samples through the sampler or only reads texels.
+ * The combined image samplers a SPIR-V module declares, read off its words: binding, whether the image is a depth image, whether
+ * the variable is an array of them, and whether the module ever samples through the sampler or only reads texels.
  * <p>
  * Why: a Metal stage has 16 sampler slots (the runtime compiler refuses {@code [[sampler(16)]]} and up), and SPIRV-Cross gives
  * every combined image sampler a sampler argument. A texture that is only fetched ({@code texelFetch}, {@code textureSize}:
@@ -26,8 +26,8 @@ import java.util.Map;
  * happens to equal one of those ids also counts; that only costs a slot, never a wrong picture.
  */
 final class SpirvResources {
-	/** One combined image sampler variable (an array of them counts once). */
-	record Combined(int set, int binding, boolean depth, boolean sampled, String name) {
+	/** One combined image sampler variable; array: the variable is an array of them (MetalPipeline.samplerSlots refuses it). */
+	record Combined(int set, int binding, boolean depth, boolean sampled, boolean array, String name) {
 	}
 
 	private static final int MAGIC = 0x07230203;
@@ -70,6 +70,7 @@ final class SpirvResources {
 		// Type id -> its OpTypeImage id, through array types; negative for a sampled image type.
 		int[] imageOfType = new int[bound];
 		boolean[] depthImage = new boolean[bound];
+		boolean[] arrayType = new boolean[bound];
 		int[] pointee = new int[bound];
 		int[] pointerClass = new int[bound];
 		int[] varType = new int[bound];
@@ -90,7 +91,10 @@ final class SpirvResources {
 					depthImage[id] = words.get(at + 4) == 1;
 				}
 				case OP_TYPE_SAMPLED_IMAGE -> imageOfType[words.get(at + 1)] = -imageOfType[words.get(at + 2)];
-				case OP_TYPE_ARRAY, OP_TYPE_RUNTIME_ARRAY -> imageOfType[words.get(at + 1)] = imageOfType[words.get(at + 2)];
+				case OP_TYPE_ARRAY, OP_TYPE_RUNTIME_ARRAY -> {
+					imageOfType[words.get(at + 1)] = imageOfType[words.get(at + 2)];
+					arrayType[words.get(at + 1)] = true;
+				}
 				case OP_TYPE_POINTER -> {
 					int id = words.get(at + 1);
 					pointerClass[id] = words.get(at + 2);
@@ -143,7 +147,8 @@ final class SpirvResources {
 		for (int id : vars) {
 			int[] b = bindings.getOrDefault(id, new int[] {0, -1});
 			int image = -imageOfType[pointee[varType[id]]];
-			combined.add(new Combined(b[0], b[1], image > 0 && depthImage[image], sampled[id], names.getOrDefault(id, "%" + id)));
+			combined.add(new Combined(b[0], b[1], image > 0 && depthImage[image], sampled[id], arrayType[pointee[varType[id]]],
+				names.getOrDefault(id, "%" + id)));
 		}
 		return new SpirvResources(List.copyOf(combined));
 	}

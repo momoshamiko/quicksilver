@@ -708,6 +708,39 @@ final class BodyEmitter {
 		return sb.toString();
 	}
 
+	/**
+	 * The GLSL name of the array a {@code .length()} receiver names, for a diagnostic: a block member reached by name
+	 * ({@code d}) or through the block's instance ({@code b.d}). Null for anything else.
+	 */
+	private static String arrayName(Expr e) {
+		return switch (e) {
+			case Ident id -> id.name();
+			case FieldExpr f -> f.name();
+			default -> null;
+		};
+	}
+
+	/**
+	 * True when the receiver names a member of a buffer block, whose length would come from the buffer (the message the
+	 * refusal gives). False for a built-in array like {@code gl_SampleMask}, whose size the engine never supplies.
+	 */
+	private boolean isBlockBufferMember(Expr e) {
+		Expr root = e;
+		while (true) {
+			switch (root) {
+				case FieldExpr f -> root = f.base();
+				case IndexExpr ix -> root = ix.base();
+				default -> {
+					VariableSymbol v = root instanceof Ident id && sema.symbolOf(id) instanceof VariableSymbol vs
+						? vs : null;
+					return v != null && v.declaration() instanceof InterfaceBlock b
+						&& b.qualifiers().stream().anyMatch(q -> q instanceof StorageQual sq
+							&& sq.kind() == StorageKind.BUFFER);
+				}
+			}
+		}
+	}
+
 	/** True when the expression is a block member of type vec3, which Metal stores packed. */
 	private boolean isPackedMember(Expr e) {
 		if (!(sema.typeOf(e) instanceof VectorType v) || v.size() != 3) {
@@ -750,6 +783,19 @@ final class BodyEmitter {
 			}
 			case ARRAY_LENGTH -> {
 				MethodCallee m = (MethodCallee) c.callee();
+				if (sema.typeOf(m.receiver()) instanceof ArrayType at && at.size() == null) {
+					// No runtime-sized array has a length the translator knows. A block member is a plain C array in
+					// the mirror (ProgramEmitter.memberDecl writes T u_x[1]) and the engine passes no buffer size
+					// (GLSL 4.60 section 7.6.2: that size comes from the buffer), and a built-in like gl_SampleMask
+					// takes the game's value, not the shader's. Either way Metal has no .size() to call.
+					String array = arrayName(m.receiver());
+					String where = isBlockBufferMember(m.receiver())
+						? ": Quicksilver does not pass a buffer's size yet"
+						: ": the array has no size the translator knows";
+					stage.error(c.pos(), "unsized-length", (array == null ? "a runtime-sized array"
+						: "'" + array + "'") + " has no length" + where);
+					yield "0";
+				}
 				yield "int(" + lvalue(m.receiver()) + ".size())";
 			}
 		};

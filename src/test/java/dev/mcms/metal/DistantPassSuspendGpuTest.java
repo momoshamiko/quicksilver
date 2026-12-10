@@ -216,4 +216,48 @@ class DistantPassSuspendGpuTest {
 			assertNull(saved.pass);
 		}
 	}
+
+	@Test
+	void suspendedSkyPassResumesAndSplitsWithDeferredDepthClearAfterDistantOpaquePass() {
+		List<Begin> begins = new ArrayList<>();
+		List<Boolean> clearDepths = new ArrayList<>();
+		MetalHooks.encoderTrace = new MetalHooks.EncoderTrace() {
+			@Override
+			public void begin(String why, int mode, boolean endedPrevious, long[] colors, int[] loads, long depth,
+					boolean clearDepth) {
+				begins.add(new Begin(why, colors));
+				clearDepths.add(clearDepth);
+			}
+
+			@Override public void split(String why, long texture) {}
+			@Override public void restore(String pipeline) {}
+		};
+		try (HeadlessGpu gpu = new HeadlessGpu()) {
+			MetalEncoder encoder = new MetalEncoder(gpu.context(), true);
+			MetalTexture.View sky = view(encoder, gpu.context(), "sky");
+			MetalTexture.View dh = view(encoder, gpu.context(), "dh");
+			MetalTexture.View opaque = view(encoder, gpu.context(), "opaque");
+			long depth0 = MetalBridge.newTexture(gpu.context(), GpuFormat.D32_FLOAT, W, H, true);
+			try {
+				// MC 26.4 opaqueHookInPass (ADR 0015): main pass opens on SKY, suspends for DH opaque, resumes, then
+				// splits onto OPAQUE with ADR 0014 deferred depthtex0 clear.
+				encoder.createRenderPass(pass("sky", sky));
+				MetalEncoder.PassSuspension saved = suspend(encoder);
+				assertFalse(encoder.inRenderPass());
+				encoder.createRenderPass(pass("dh", dh));
+				encoder.submitRenderPass();
+				encoder.resumePass(saved);
+				encoder.splitRenderPass(new long[] {opaque.handle}, null, depth0, true, 1.0f, W, H);
+				assertTrue(encoder.inRenderPass());
+			} finally {
+				MetalHooks.encoderTrace = null;
+				MetalBridge.release(depth0);
+			}
+			assertEquals(3, begins.size(), "sky pass, DH opaque pass, opaque split with deferred depth clear");
+			assertArrayEquals(new long[] {sky.handle}, begins.get(0).colors());
+			assertArrayEquals(new long[] {dh.handle}, begins.get(1).colors());
+			assertArrayEquals(new long[] {opaque.handle}, begins.get(2).colors());
+			assertEquals(List.of(false, false, true), clearDepths, "opaque split must apply deferred depthtex0 clear");
+		}
+	}
 }

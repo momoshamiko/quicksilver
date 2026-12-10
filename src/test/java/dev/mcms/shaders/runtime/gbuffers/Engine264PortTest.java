@@ -244,6 +244,48 @@ class Engine264PortTest {
 	}
 
 	@Test
+	void opaqueHookInPassRunsDistantTerrainBeforeSwitchingPhaseAndSplitting() {
+		List<String> events = new ArrayList<>();
+		EngineFrame.HookOps recorder = new EngineFrame.HookOps() {
+			@Override public void targetClears(long enc, Targets targets) { events.add("targetClears"); }
+			@Override public void depthClears(long enc, Targets targets) { events.add("depthClears"); }
+			@Override public void depthCopy(long enc, Targets targets, int toIndex) { events.add("depthCopy:" + toIndex); }
+			@Override public void loadCopy(long enc, Targets targets, int target) { events.add("load:" + target); }
+			@Override public void carryCopy(long enc, Targets targets, int target) { events.add("carry:" + target); }
+			@Override public void split(Object encoder, long[] colors, long depth, int width, int height) {
+				events.add("split:" + colors.length + ":" + width + "x" + height);
+			}
+			@Override public void flip(Targets targets, int target) { events.add("flip:" + target); }
+			@Override public void worldCopy(long enc, Object encoder, Targets targets, EngineFrame.Main main) {}
+			@Override public void showColortex0(long enc, Object encoder, Targets targets, EngineFrame.Main main) {}
+			@Override public void setup(long enc, Targets targets, EngineFrame.PassBlocks blocks, int setupIndex) {}
+			@Override public void begin(long enc, Targets targets, EngineFrame.PassBlocks blocks, int planIndex) {}
+			@Override public void clearImages(long enc, Targets targets) {}
+			@Override public void runPass(long enc, Object encoder, Targets targets, EngineFrame.Main main,
+					EngineFrame.PassBlocks blocks, int planIndex) {}
+			@Override public void endFrame(long enc) {}
+		};
+		DimensionPrograms empty = new DimensionPrograms("test", Optional.empty(), Optional.of(""), "", List.of(), List.of());
+		DimensionSet set = new DimensionSet(empty, List.of(), 0, 0, 0, 0, 0L, 0L, List.of());
+		Targets.Textures fakeTextures = new Targets.Textures() {
+			long next;
+			@Override public long create(int format, int width, int height, int mips) { return ++this.next; }
+			@Override public void release(long handle) {}
+		};
+		TargetUnion union = new TargetUnion(Map.of(), Map.of(), Map.of(), Map.of(), Map.of(), Map.of(), List.of());
+		Targets targets = new Targets(union, Map.of(), Set.of(0, 1), false, false, 128, 64, fakeTextures, null);
+		assertTrue(targets.create());
+		EngineFrame.Gbuffers gbuffers = new EngineFrame.Gbuffers(
+			new int[] {0}, new int[] {0, 1}, new int[] {0}, true, p -> events.add("phase:" + p), recorder,
+			new int[] {1}, new int[] {0}, new int[0]);
+		try (EngineFrame frame = new EngineFrame(set, targets, null, 0L, 0L, 0L, (b, o) -> {}, Map.of(), Map.of(), gbuffers)) {
+			frame.opaqueHook(0L, new Object(), targets, () -> events.add("distantOpaque"));
+		}
+		assertEquals(List.of("carry:0", "load:1", "distantOpaque", "phase:OPAQUE", "split:2:128x64"), events,
+			"in-pass opaqueHook must run DH opaque terrain after sky copies and before switching to OPAQUE and splitting");
+	}
+
+	@Test
 	void gamePipelinesIncludesMc264DynamicSkyTerrainCloudsAndItems() {
 		Set<String> names = GbufferFixtures.gamePipelines().stream()
 			.map(p -> p.getLocation().toString())

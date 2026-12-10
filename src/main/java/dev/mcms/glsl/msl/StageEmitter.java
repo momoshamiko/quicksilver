@@ -12,6 +12,8 @@ import dev.mcms.glsl.ast.LayoutQual;
 import dev.mcms.glsl.ast.Param;
 import dev.mcms.glsl.ast.Pos;
 import dev.mcms.glsl.ast.Qualifier;
+import dev.mcms.glsl.ast.QualifierDecl;
+import dev.mcms.glsl.ast.StructMember;
 import dev.mcms.glsl.ast.StorageKind;
 import dev.mcms.glsl.ast.StorageQual;
 import dev.mcms.glsl.ast.Unit;
@@ -37,6 +39,7 @@ import dev.mcms.glsl.types.MatrixType;
 import dev.mcms.glsl.types.SamplerType;
 import dev.mcms.glsl.types.ScalarKind;
 import dev.mcms.glsl.types.ScalarType;
+import dev.mcms.glsl.types.StructField;
 import dev.mcms.glsl.types.StructType;
 import dev.mcms.glsl.types.VectorType;
 import java.util.ArrayList;
@@ -383,6 +386,7 @@ final class StageEmitter {
 	}
 
 	private void registerBlocks() {
+		checkRowMajorBlocks();
 		for (Decl d : unit.decls()) {
 			if (!(d instanceof InterfaceBlock b) || "gl_PerVertex".equals(b.name())) {
 				continue;
@@ -457,6 +461,90 @@ final class StageEmitter {
 			}
 		}
 		return buffer ? Layouts.Std.STD430 : Layouts.Std.STD140;
+	}
+
+	/**
+	 * Refuses every block member whose matrices GLSL lays out by row and Metal lays out by column (GLSL 4.60 section
+	 * 4.4.5): the layout comes from the block's own qualifier, else from a default declaration scoped before it
+	 * ({@code layout(row_major) uniform;}), and a member's own qualifier wins over both. The qualifier reaches every
+	 * matrix inside a struct or array the member holds; column_major (the initial default) stays accepted.
+	 */
+	private void checkRowMajorBlocks() {
+		boolean uniformRowMajor = false;
+		boolean bufferRowMajor = false;
+		for (Decl d : unit.decls()) {
+			if (d instanceof QualifierDecl q && q.names().isEmpty()) {
+				Boolean row = rowMajorOf(q.qualifiers());
+				if (row != null) {
+					if (hasStorage(q.qualifiers(), StorageKind.UNIFORM)) {
+						uniformRowMajor = row;
+					}
+					if (hasStorage(q.qualifiers(), StorageKind.BUFFER)) {
+						bufferRowMajor = row;
+					}
+				}
+				continue;
+			}
+			if (!(d instanceof InterfaceBlock b) || "gl_PerVertex".equals(b.name())) {
+				continue;
+			}
+			boolean buffer = hasStorage(b.qualifiers(), StorageKind.BUFFER);
+			boolean uniform = hasStorage(b.qualifiers(), StorageKind.UNIFORM);
+			StructType st = sema.structOf(b);
+			if ((!buffer && !uniform) || st == null) {
+				continue;
+			}
+			Boolean blockRow = rowMajorOf(b.qualifiers());
+			boolean rowMajor = blockRow != null ? blockRow : buffer ? bufferRowMajor : uniformRowMajor;
+			for (StructMember m : b.members()) {
+				Boolean memberRow = rowMajorOf(m.type().qualifiers());
+				boolean row = memberRow != null ? memberRow : rowMajor;
+				if (!row) {
+					continue;
+				}
+				for (Declarator dec : m.declarators()) {
+					StructField f = st.field(dec.name());
+					if (f != null && holdsMatrix(f.type())) {
+						program.rowMajorError(st, f.name());
+					}
+				}
+			}
+		}
+	}
+
+	/** True for row_major and false for column_major, the last of the two a layout lists; null when it lists neither. */
+	private static @Nullable Boolean rowMajorOf(List<Qualifier> qualifiers) {
+		Boolean row = null;
+		for (Qualifier q : qualifiers) {
+			if (q instanceof LayoutQual lq) {
+				for (LayoutItem item : lq.items()) {
+					if ("row_major".equals(item.name())) {
+						row = Boolean.TRUE;
+					} else if ("column_major".equals(item.name())) {
+						row = Boolean.FALSE;
+					}
+				}
+			}
+		}
+		return row;
+	}
+
+	/** True when the type holds a matrix at any array depth or inside a struct. */
+	private static boolean holdsMatrix(GlslType t) {
+		if (t instanceof MatrixType) {
+			return true;
+		}
+		if (t instanceof ArrayType a) {
+			return holdsMatrix(a.element());
+		}
+		if (t instanceof StructType s) {
+			for (StructField f : s.fields()) {
+				if (holdsMatrix(f.type())) {
+					return true;
+				}
+			}
+		}
+		return false;
 	}
 
 	private void classifyGlobals() {

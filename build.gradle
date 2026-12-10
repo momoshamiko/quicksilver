@@ -2,7 +2,7 @@ plugins {
 	id 'net.fabricmc.fabric-loom' version "${loom_version}"
 }
 
-version = '0.3.1'
+version = '0.3.2'
 group = 'dev.mcms'
 
 // The public name (chosen 2026-10-16): the jar is quicksilver-<version>.jar. The Gradle project keeps the folder's name.
@@ -30,8 +30,8 @@ repositories {
 
 configurations {
 	// Secondary Sodium pass placeholder for 26.4 (ADR 0013): Sodium 0.9.4+mc26.4 (Q5eO2uNw) is the sole 26.4 release.
-	// Distant Horizons has no 26.4 release yet; compileOnly retains 3.3.4 so DH integration classes stay compilable while
-	// McmsMetalMixinPlugin skips all DistantHorizons* mixins at runtime when DH is absent.
+	// Distant Horizons 3.4.1-26.4 (6z84fgxm, ADR 0015) is the 26.4 compile/test target; McmsMetalMixinPlugin skips all
+	// DistantHorizons* mixins at runtime when DH is absent.
 }
 
 dependencies {
@@ -39,11 +39,10 @@ dependencies {
 	implementation "net.fabricmc:fabric-loader:${loader_version}"
 	// The mixin targets. Minecraft 26.x is unobfuscated, so these jars compile as they are.
 	compileOnly 'maven.modrinth:sodium:Q5eO2uNw'           // Sodium 0.9.4+mc26.4 (ADR 0013)
-	// Retained compile-only while DH 26.4 is pending; gated off at runtime when DH is absent.
-	compileOnly 'maven.modrinth:distanthorizons:TGgEbP9A'  // Distant Horizons 3.3.4
+	compileOnly 'maven.modrinth:distanthorizons:6z84fgxm'  // Distant Horizons 3.4.1-26.4 (ADR 0015)
 	// The mixin audit (MixinAuditTest) reads the targets' bytecode from the test classpath; no test starts the game.
 	testImplementation 'maven.modrinth:sodium:Q5eO2uNw'
-	testImplementation 'maven.modrinth:distanthorizons:TGgEbP9A'
+	testImplementation 'maven.modrinth:distanthorizons:6z84fgxm'
 	testImplementation platform('org.junit:junit-bom:6.1.3')
 	testImplementation 'org.junit.jupiter:junit-jupiter'
 	testRuntimeOnly 'org.junit.platform:junit-platform-launcher'
@@ -181,4 +180,5 @@ tasks.register('checkSodiumReleases') {
 }
 tasks.named('check') { dependsOn 'checkSodiumReleases' }
 
-// Distant Horizons 26.4 compile check is deferred until a 26.4 DH build ships (ADR 0013).
+// Distant Horizons 3.4.1-26.4 (6z84fgxm, ADR 0015) is the sole 26.4 DH release and is compiled and audited directly on
+// the primary compile/test classpath (MixinAuditTest asserts all 7 DistantHorizons* mixins against it).

@@ -276,6 +276,12 @@ public final class Engine {
 	private long mainView;
 	/** This frame's solid-hand step (the render pass captured per frame, the runnable reused: no per-frame object). */
 	private final SolidHand solidHand = new SolidHand();
+	/** DH's opaque terrain inside the MC 26.4 in-pass opaque hook (reused: no per-frame object, ADR 0015). */
+	private final Runnable opaqueDistantInPhase = this::drawDistantTerrainInPhase;
+	/** Whether the in-pass opaque DH draw failed once: skipped until the next set is installed. */
+	private boolean inPhaseOpaqueFailed;
+	/** Whether the unavailable-FrontendPassFlag warning for in-pass opaque DH was logged once. */
+	private boolean inPhaseOpaqueFlagWarned;
 	/** DH's transparent layer inside the phase hook (reused: no per-frame object). */
 	private final Runnable transparentInPhase = this::drawTransparentInPhase;
 	/** Whether the once-per-session line for the in-phase water was logged. */
@@ -1112,7 +1118,7 @@ public final class Engine {
 			return;
 		}
 		long enc = MetalBridge.enc(encoder);
-		frame.opaqueHook(enc, encoder, targets);
+		frame.opaqueHook(enc, encoder, targets, servesDistant() ? this.opaqueDistantInPhase : null);
 	}
 
 	private void warnDroppedHorizon(String hook) {
@@ -1179,6 +1185,57 @@ public final class Engine {
 			hasCamera ? this.dhModelViewScratch : null, hasCamera ? this.dhProjectionScratch : null);
 		if (this.distantDrawn) {
 			frame.distantDepthCopy(enc, this.targets);
+		}
+	}
+
+	/**
+	 * DH's opaque terrain inside MC 26.4's open main pass ({@link #opaqueHookInPass}, ADR 0015): when
+	 * {@code !improvedFog && shouldRenderSky}, the main pass opens on {@code SKY} before {@code executeSolid}.
+	 * Suspends the open pass and frontend in-pass flag identically to {@link #drawTransparentInPhase}, draws DH's
+	 * opaque terrain into {@code DISTANT} and copies {@code dhDepthTex0 -> dhDepthTex1}, then restores the pass state
+	 * and delegate flags before {@code EngineFrame.opaqueHook} splits onto {@code OPAQUE}.
+	 */
+	private void drawDistantTerrainInPhase() {
+		Object encoder = backend();
+		EngineFrame frame = this.frame;
+		Targets targets = this.targets;
+		if (!servesDistant() || encoder == null || frame == null || targets == null || this.inPhaseOpaqueFailed) {
+			return;
+		}
+		if (!FrontendPassFlag.available()) {
+			if (!this.inPhaseOpaqueFlagWarned) {
+				this.inPhaseOpaqueFlagWarned = true;
+				LOG.warn("[mcms-shaders] FrontendPassFlag unavailable during opaqueHookInPass; Distant Horizons opaque terrain skipped");
+			}
+			return;
+		}
+		if (!this.distantLogged) {
+			this.distantLogged = true;
+			LOG.info("[mcms-shaders] Distant Horizons terrain draws through the pack's dh_terrain and dh_water this frame");
+		}
+		long enc = MetalBridge.enc(encoder);
+		GbufferDelegate activeDelegate = this.delegate;
+		int savedDelegateFlags = activeDelegate != null ? activeDelegate.savePassFlags() : 0;
+		MetalBridge.suspendPass(encoder, this.passSuspension);
+		FrontendPassFlag.suspend(this.frontendFlag);
+		try {
+			frame.distantHook(enc, targets);
+			boolean hasCamera = fillDistantCameraMatrices();
+			this.distantDrawn = DistantHorizonsDriver.renderTerrain(this.distant,
+				hasCamera ? this.dhModelViewScratch : null, hasCamera ? this.dhProjectionScratch : null);
+			if (this.distantDrawn) {
+				frame.distantDepthCopy(enc, targets);
+			}
+		} catch (Throwable failure) {
+			this.inPhaseOpaqueFailed = true;
+			this.distantDrawn = false;
+			LOG.error("[mcms-shaders] Distant Horizons opaque terrain in the main pass hook failed; skipping until next pack load", failure);
+		} finally {
+			FrontendPassFlag.resume(this.frontendFlag);
+			MetalBridge.resumePass(encoder, this.passSuspension);
+			if (activeDelegate != null) {
+				activeDelegate.restorePassFlags(savedDelegateFlags);
+			}
 		}
 	}
 
@@ -2006,6 +2063,7 @@ public final class Engine {
 		if (uniforms != null) {
 			uniforms.restartClock();
 		}
+		this.inPhaseOpaqueFailed = false;
 		this.inPhaseWaterFailed = false;  // a new set tries DH's water in the phase hook again
 		refreshAtlases();
 		for (Map.Entry<Integer, String> format : set.dimension().union().colorFormats().entrySet()) {

@@ -143,29 +143,29 @@ final class MixinAuditTest {
 		Classes classes = new Classes(MixinAuditTest.class.getClassLoader());
 		List<String> problems = new ArrayList<>();
 		int auditedSodium = 0;
+		int auditedDh = 0;
 		for (String name : registered()) {
-			// Distant Horizons has no MC 26.4 release yet (ADR 0013): McmsMetalMixinPlugin disables all DistantHorizons*
-			// mixins when DH is absent; re-enable DH mixin auditing once a 26.4 DH build ships.
-			if (name.startsWith("DistantHorizons")) {
-				continue;
-			}
 			// BufferArena leak workaround mixins are gated off on Sodium 0.9.4+ (SodiumAdapter.needsArenaLeakWorkaround).
 			if (name.startsWith("Sodium")
-					&& !McmsMetalMixinPlugin.mixinApplies(name, "0.9.4", null, true, false, true)) {
+					&& !McmsMetalMixinPlugin.mixinApplies(name, "0.9.4", "3.4.1", true, true, true)) {
 				continue;
 			}
 			if (name.startsWith("Sodium")) {
 				auditedSodium++;
 			}
+			if (name.startsWith("DistantHorizons")) {
+				auditedDh++;
+			}
 			problems.addAll(auditMixin(classes, name));
 		}
 		assertTrue(auditedSodium >= 20, "expected at least 20 active Sodium mixins audited against 0.9.4+mc26.4, got " + auditedSodium);
+		assertEquals(7, auditedDh, "expected all 7 DistantHorizons mixins audited against 3.4.1-26.4 (ADR 0015)");
 		assertNoProblems(problems);
 	}
 
-	// Secondary 26.3 Sodium release passes (0.9.3-beta.1, 0.9.3-beta.5, 0.9.3, 0.9.4-beta.3+mc26.3) and Distant Horizons
-	// 3.4.0-26.3 audit are dropped/deferred on MC 26.4 (ADR 0013): Sodium 0.9.4+mc26.4 (Q5eO2uNw) is the sole 26.4
-	// release and is audited directly on the primary test classpath above; DH has no 26.4 build yet.
+	// Secondary 26.3 Sodium release passes (0.9.3-beta.1, 0.9.3-beta.5, 0.9.3, 0.9.4-beta.3+mc26.3) are dropped on
+	// MC 26.4 (ADR 0013): Sodium 0.9.4+mc26.4 (Q5eO2uNw) and Distant Horizons 3.4.1-26.4 (6z84fgxm, ADR 0015) are
+	// audited directly on the primary test classpath above.
 
 	@Test
 	void noInvokerCallsAMethodOurMixinsInjectInto() throws IOException {

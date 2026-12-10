@@ -1096,8 +1096,9 @@ static id<MTLBlitCommandEncoder> blit(Enc *enc) {
 
 id<MTLBlitCommandEncoder> mc_blit(Enc *enc) { return blit(enc); }
 
-// M4: ends whatever encoder is open, so the next command opens a new one: Metal orders work on tracked resources across encoders,
-// not inside one (two blit copies through a scratch image, Vitrail's re-anchoring of a volume).
+// M4: ends whatever encoder is open, so the next command opens a new one: a command buffer has one encoder open at a time, so
+// callers end the open one before a pass of their own. The split is not what orders blits: dependent blits on tracked resources
+// run in order inside one blit encoder too (Metal's hazard tracking; BlitOrderGpuTest, 2026-12-10).
 void mc_end_encoders(Enc *enc) {
 	endBlit(enc);
 	endRender(enc);
@@ -2005,37 +2006,6 @@ void mc_pass_test(Enc *enc, int n, int mode) {
 			[re endEncoding];
 			if (mode & 2) [cb commit];
 		}
-	}
-}
-
-// Terrain occlusion (mcterrain.m) only: ends the open render encoder with every live attachment stored and returns a
-// concurrent compute encoder (dispatches overlap unless a barrier orders them) for work that reads them; mc_render_resume
-// then reopens the pass on the same attachments with their contents loaded back. The reopened encoder has no state but the
-// viewport and winding: the caller rebinds the rest.
-id<MTLComputeCommandEncoder> mc_render_suspend(Enc *enc) {
-	if (rpLog) printf("mcms-metal rp suspend (a split: compute between the pass's encoders)\n");
-	endRender(enc);
-	endBlit(enc);  // MetalTerrain's held arena copies, recorded just before
-	return mc_profiled_compute(enc, cmd(enc), MTLDispatchTypeConcurrent);
-}
-
-void mc_render_resume(Enc *enc, id<MTLComputeCommandEncoder> compute) {
-	[compute endEncoding];
-	[compute release];
-	@autoreleasepool {
-		MTLRenderPassDescriptor *rp = [MTLRenderPassDescriptor renderPassDescriptor];
-		for (int i = 0; i < enc->colorCount; i++) {
-			if (!enc->colors[i]) continue;
-			rp.colorAttachments[i].texture = enc->colors[i];
-			rp.colorAttachments[i].loadAction = enc->colors[i].storageMode == MTLStorageModeMemoryless ? MTLLoadActionDontCare : MTLLoadActionLoad;
-			rp.colorAttachments[i].storeAction = MTLStoreActionUnknown;
-		}
-		if (enc->depth) {
-			rp.depthAttachment.texture = enc->depth;
-			rp.depthAttachment.loadAction = MTLLoadActionLoad;
-			rp.depthAttachment.storeAction = MTLStoreActionUnknown;
-		}
-		openRender(enc, rp);
 	}
 }
 

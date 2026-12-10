@@ -61,48 +61,38 @@ class EngineMixinGateTest {
 			"PreferredGraphicsApiMixin", "SodiumDrawBackendMixin", "SodiumSharedArenaMixin",
 			"EngineGameRendererMixin", "SodiumEngineStartMixin",
 			"DistantHorizonsRenderApiMixin", "DistantHorizonsShadeMixin",
-			"DistantHorizonsTerrainRenderMixin", "DistantHorizons34TerrainRenderMixin"
+			"DistantHorizons34TerrainRenderMixin"
 		}) {
-			assertFalse(McmsMetalMixinPlugin.mixinApplies(name, "0.9.3-beta.1", "3.3.4", true, true, false),
-				name + " must not apply when Metal is blocked or disabled (DH 3.3.4)");
-			assertFalse(McmsMetalMixinPlugin.mixinApplies(name, "0.9.3", "3.4.0", true, true, false),
+			assertFalse(McmsMetalMixinPlugin.mixinApplies(name, "0.9.4", "3.4.0", true, true, false),
 				name + " must not apply when Metal is blocked or disabled (DH 3.4.0)");
+			assertFalse(McmsMetalMixinPlugin.mixinApplies(name, "0.9.4", "3.4.1", true, true, false),
+				name + " must not apply when Metal is blocked or disabled (DH 3.4.1)");
 		}
 	}
 
 	@Test
 	void distantHorizonsRenderApiDecoupledFromEngineVersionPin() {
-		assertTrue(McmsMetalMixinPlugin.mixinApplies("DistantHorizonsRenderApiMixin", "0.9.3-beta.1", "3.3.5", true, true, true));
-		assertTrue(McmsMetalMixinPlugin.mixinApplies("DistantHorizonsRenderApiMixin", "0.9.3", "3.5.0", true, true, true));
-		assertFalse(McmsMetalMixinPlugin.mixinApplies("DistantHorizonsRenderApiMixin", "0.9.3-beta.1", null, true, false, true));
-		assertFalse(McmsMetalMixinPlugin.mixinApplies("DistantHorizonsRenderApiMixin", "0.9.3", "3.4.0", true, false, true));
-		assertTrue(McmsMetalMixinPlugin.mixinApplies("DistantHorizonsShadeMixin", "0.9.3-beta.1", "3.3.4+mc26.3", true, true, true));
-		assertFalse(McmsMetalMixinPlugin.mixinApplies("DistantHorizonsShadeMixin", "0.9.3-beta.1", "3.3.5", true, true, true));
+		assertTrue(McmsMetalMixinPlugin.mixinApplies("DistantHorizonsRenderApiMixin", "0.9.4", "3.3.5", true, true, true));
+		assertTrue(McmsMetalMixinPlugin.mixinApplies("DistantHorizonsRenderApiMixin", "0.9.4", "3.5.0", true, true, true));
+		assertFalse(McmsMetalMixinPlugin.mixinApplies("DistantHorizonsRenderApiMixin", "0.9.4", null, true, false, true));
+		assertFalse(McmsMetalMixinPlugin.mixinApplies("DistantHorizonsRenderApiMixin", "0.9.4", "3.4.1", true, false, true));
+		assertTrue(McmsMetalMixinPlugin.mixinApplies("DistantHorizonsShadeMixin", "0.9.4", "3.4.1+mc26.4", true, true, true));
+		assertFalse(McmsMetalMixinPlugin.mixinApplies("DistantHorizonsShadeMixin", "0.9.4", "3.3.5", true, true, true));
 	}
 
 	@Test
 	void distantHorizonsEngineMixinsSelectVersionSpecificTerrainRenderHook() {
-		for (String dh334 : new String[] {"3.3.4", "3.3.4+mc26.3"}) {
-			assertTrue(McmsMetalMixinPlugin.mixinApplies("DistantHorizonsTerrainRenderMixin", "0.9.3", dh334, true, true, true));
-			assertFalse(McmsMetalMixinPlugin.mixinApplies("DistantHorizons34TerrainRenderMixin", "0.9.3", dh334, true, true, true));
-			assertTrue(McmsMetalMixinPlugin.mixinApplies("DistantHorizonsShadeMixin", "0.9.3", dh334, true, true, true));
-			assertTrue(McmsMetalMixinPlugin.mixinApplies("DistantHorizonsRenderApiMixin", "0.9.3", dh334, true, true, true));
-			assertFalse(McmsMetalMixinPlugin.mixinApplies("DistantHorizonsTerrainRenderMixin", "0.9.3", dh334, true, false, true));
-			assertFalse(McmsMetalMixinPlugin.mixinApplies("DistantHorizonsShadeMixin", "0.9.3", dh334, true, false, true));
+		for (String dh34 : new String[] {"3.4.0", "3.4.0+mc26.3", "3.4.1", "3.4.1+mc26.4"}) {
+			assertTrue(McmsMetalMixinPlugin.mixinApplies("DistantHorizons34TerrainRenderMixin", "0.9.4", dh34, true, true, true));
+			assertTrue(McmsMetalMixinPlugin.mixinApplies("DistantHorizonsShadeMixin", "0.9.4", dh34, true, true, true));
+			assertTrue(McmsMetalMixinPlugin.mixinApplies("DistantHorizonsRenderApiMixin", "0.9.4", dh34, true, true, true));
+			assertFalse(McmsMetalMixinPlugin.mixinApplies("DistantHorizons34TerrainRenderMixin", "0.9.4", dh34, true, false, true));
+			assertFalse(McmsMetalMixinPlugin.mixinApplies("DistantHorizonsShadeMixin", "0.9.4", dh34, true, false, true));
 		}
-		for (String dh340 : new String[] {"3.4.0", "3.4.0+mc26.3"}) {
-			assertFalse(McmsMetalMixinPlugin.mixinApplies("DistantHorizonsTerrainRenderMixin", "0.9.3", dh340, true, true, true));
-			assertTrue(McmsMetalMixinPlugin.mixinApplies("DistantHorizons34TerrainRenderMixin", "0.9.3", dh340, true, true, true));
-			assertTrue(McmsMetalMixinPlugin.mixinApplies("DistantHorizonsShadeMixin", "0.9.3", dh340, true, true, true));
-			assertTrue(McmsMetalMixinPlugin.mixinApplies("DistantHorizonsRenderApiMixin", "0.9.3", dh340, true, true, true));
-			assertFalse(McmsMetalMixinPlugin.mixinApplies("DistantHorizons34TerrainRenderMixin", "0.9.3", dh340, true, false, true));
-			assertFalse(McmsMetalMixinPlugin.mixinApplies("DistantHorizonsShadeMixin", "0.9.3", dh340, true, false, true));
-		}
-		for (String unsupported : new String[] {"3.3.5", "3.5.0"}) {
-			assertFalse(McmsMetalMixinPlugin.mixinApplies("DistantHorizonsTerrainRenderMixin", "0.9.3", unsupported, true, true, true));
-			assertFalse(McmsMetalMixinPlugin.mixinApplies("DistantHorizons34TerrainRenderMixin", "0.9.3", unsupported, true, true, true));
-			assertFalse(McmsMetalMixinPlugin.mixinApplies("DistantHorizonsShadeMixin", "0.9.3", unsupported, true, true, true));
-			assertTrue(McmsMetalMixinPlugin.mixinApplies("DistantHorizonsRenderApiMixin", "0.9.3", unsupported, true, true, true));
+		for (String unsupported : new String[] {"3.3.4", "3.3.5", "3.4.2", "3.5.0"}) {
+			assertFalse(McmsMetalMixinPlugin.mixinApplies("DistantHorizons34TerrainRenderMixin", "0.9.4", unsupported, true, true, true));
+			assertFalse(McmsMetalMixinPlugin.mixinApplies("DistantHorizonsShadeMixin", "0.9.4", unsupported, true, true, true));
+			assertTrue(McmsMetalMixinPlugin.mixinApplies("DistantHorizonsRenderApiMixin", "0.9.4", unsupported, true, true, true));
 		}
 	}
 

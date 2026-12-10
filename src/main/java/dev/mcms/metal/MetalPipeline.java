@@ -211,11 +211,12 @@ final class MetalPipeline implements BackendRenderPipeline {
 				uniformBindings[i] = b;
 				if (b + 1 > bindingSlots) bindingSlots = b + 1;
 			}
-			int[] vslots = samplerSlots(info.name(), "vertex", SpirvResources.read(vertex.spv()), bindingSlots);
-			int[] fslots = samplerSlots(info.name(), "fragment", SpirvResources.read(fragment.spv()), bindingSlots);
+			SpirvResources vres = SpirvResources.read(vertex.spv()), fres = SpirvResources.read(fragment.spv());
+			int[] vslots = samplerSlots(info.name(), "vertex", vres, bindingSlots);
+			int[] fslots = samplerSlots(info.name(), "fragment", fres, bindingSlots);
 			boolean points = info.primitiveTopology() == PrimitiveTopology.POINTS;
-			Translated v = translate(vertex, uniformBindings, bindingSlots, vslots, points);
-			Translated f = translate(fragment, uniformBindings, bindingSlots, fslots, false);
+			Translated v = translate(vertex, uniformBindings, bindingSlots, vslots, vres, points);
+			Translated f = translate(fragment, uniformBindings, bindingSlots, fslots, fres, false);
 			if (DUMP_DIR != null) dump(info.name(), v, f);
 			if (OVERRIDE_DIR != null) {
 				v = override(info.name() + ".vs.metal", v);
@@ -381,8 +382,8 @@ final class MetalPipeline implements BackendRenderPipeline {
 	}
 
 	/**
-	 * -Dmcms.metal.mslCache (default on): SPIRV-Cross's output for a module is a pure function of its SPIR-V, stage and uniform count
-	 * (and of this mod's and SPIRV-Cross's versions), so it is kept on disk under <game dir>/quicksilver/msl-cache/ and read back on the
+	 * -Dmcms.metal.mslCache (default on): SPIRV-Cross's output for a module is a pure function of the inputs mslKey hashes (and of
+	 * this mod's and SPIRV-Cross's versions), so it is kept on disk under <game dir>/quicksilver/msl-cache/ and read back on the
 	 * next launch instead of translated again (the translation is ~0.15-0.3 s of every startup on the main thread).
 	 */
 	private static final String MSL_MODE = System.getProperty("mcms.metal.mslCache", "true");
@@ -412,23 +413,15 @@ final class MetalPipeline implements BackendRenderPipeline {
 	static final java.util.concurrent.atomic.AtomicInteger mslMisses = new java.util.concurrent.atomic.AtomicInteger();
 
 	/** points: the pipeline draws points, so its vertex function may write point_size (ignored for fragment modules). */
-	private static Translated translate(SpvModule module, int[] uniformBindings, int bindingSlots, int[] samplerSlots, boolean points) {
-		if (!MSL_CACHE) return translateNow(module, uniformBindings, bindingSlots, samplerSlots, points);
+	private static Translated translate(SpvModule module, int[] uniformBindings, int bindingSlots, int[] samplerSlots, SpirvResources resources,
+			boolean points) {
+		if (!MSL_CACHE) return translateNow(module, uniformBindings, bindingSlots, samplerSlots, resources, points);
 		String key;
 		try {
-			java.security.MessageDigest md = java.security.MessageDigest.getInstance("SHA-256");
-			md.update(MSL_KEY_SALT.getBytes(java.nio.charset.StandardCharsets.UTF_8));
-			md.update((byte) module.type().ordinal());
-			md.update(module.entryPoint().getBytes(java.nio.charset.StandardCharsets.UTF_8));
-			java.nio.ByteBuffer bb = java.nio.ByteBuffer.allocate(4 * (1 + uniformBindings.length));
-			bb.putInt(bindingSlots);
-			for (int b : uniformBindings) bb.putInt(b);
-			md.update(bb.array());
-			if (module.type() == ShaderType.VERTEX) md.update((byte) (points ? 1 : 0));
-			md.update(module.spv().duplicate());
-			key = java.util.HexFormat.of().formatHex(md.digest());
+			key = mslKey(MSL_KEY_SALT, module.type(), module.entryPoint(), module.spv(), uniformBindings, bindingSlots, samplerSlots,
+				resources.combined, points);
 		} catch (java.security.NoSuchAlgorithmException e) {
-			return translateNow(module, uniformBindings, bindingSlots, samplerSlots, points);
+			return translateNow(module, uniformBindings, bindingSlots, samplerSlots, resources, points);
 		}
 		java.nio.file.Path file = MSL_DIR.resolve(key);
 		try {
@@ -437,13 +430,13 @@ final class MetalPipeline implements BackendRenderPipeline {
 			if (nl > 0) {
 				mslHits.incrementAndGet();
 				Translated hit = new Translated(text.substring(nl + 1), text.substring(0, nl));
-				if (MSL_MODE.equals("verify") && !hit.equals(translateNow(module, uniformBindings, bindingSlots, samplerSlots, points))) mslMismatches.incrementAndGet();
+				if (MSL_MODE.equals("verify") && !hit.equals(translateNow(module, uniformBindings, bindingSlots, samplerSlots, resources, points))) mslMismatches.incrementAndGet();
 				return hit;
 			}
 		} catch (java.io.IOException missing) {
 			// not cached yet
 		}
-		Translated t = translateNow(module, uniformBindings, bindingSlots, samplerSlots, points);
+		Translated t = translateNow(module, uniformBindings, bindingSlots, samplerSlots, resources, points);
 		mslMisses.incrementAndGet();
 		try {
 			java.nio.file.Files.createDirectories(MSL_DIR);
@@ -464,7 +457,40 @@ final class MetalPipeline implements BackendRenderPipeline {
 		return t;
 	}
 
-	private static Translated translateNow(SpvModule module, int[] uniformBindings, int bindingSlots, int[] samplerSlots, boolean points) {
+	/**
+	 * The disk cache's key for one module's translation: every input translateNow reads. The salt covers this class's own code (the
+	 * SPIRV-Cross options, bind, compareSamplers, the samplerSlots rule), TRANSLATION_VERSION and SPIRV-Cross's build. The sampler
+	 * slots and SpirvResources' reading of the module (which binding is sampled, only fetched, a depth image or an array) are hashed
+	 * as data, because code outside this class makes them: with only this class's bytes in the salt, a release that changed
+	 * SpirvResources alone would have served old MSL with old sampler slots until the cache was deleted (review of 0.3.1, finding 3;
+	 * no release had done so).
+	 */
+	static String mslKey(String salt, ShaderType stage, String entry, ByteBuffer spv, int[] uniformBindings, int bindingSlots,
+			int[] samplerSlots, List<SpirvResources.Combined> combined, boolean points) throws java.security.NoSuchAlgorithmException {
+		java.security.MessageDigest md = java.security.MessageDigest.getInstance("SHA-256");
+		md.update(salt.getBytes(java.nio.charset.StandardCharsets.UTF_8));
+		md.update((byte) stage.ordinal());
+		// The entry name and each list after its length, so neighbours cannot trade bytes.
+		byte[] name = entry.getBytes(java.nio.charset.StandardCharsets.UTF_8);
+		ByteBuffer bb = ByteBuffer.allocate(4 * (5 + uniformBindings.length + samplerSlots.length) + name.length + 9 * combined.size());
+		bb.putInt(name.length).put(name);
+		bb.putInt(bindingSlots);
+		bb.putInt(uniformBindings.length);
+		for (int b : uniformBindings) bb.putInt(b);
+		bb.putInt(samplerSlots.length);
+		for (int s : samplerSlots) bb.putInt(s);
+		bb.putInt(combined.size());
+		for (SpirvResources.Combined c : combined) {
+			bb.putInt(c.set()).putInt(c.binding()).put((byte) ((c.depth() ? 1 : 0) | (c.sampled() ? 2 : 0) | (c.array() ? 4 : 0)));
+		}
+		md.update(bb.array());
+		if (stage == ShaderType.VERTEX) md.update((byte) (points ? 1 : 0));
+		md.update(spv.duplicate());
+		return java.util.HexFormat.of().formatHex(md.digest());
+	}
+
+	private static Translated translateNow(SpvModule module, int[] uniformBindings, int bindingSlots, int[] samplerSlots, SpirvResources resources,
+			boolean points) {
 		boolean vertex = module.type() == ShaderType.VERTEX;
 		int model = vertex ? Spv.SpvExecutionModelVertex : Spv.SpvExecutionModelFragment;
 		IntBuffer spirv = module.spv().duplicate().order(java.nio.ByteOrder.LITTLE_ENDIAN).asIntBuffer();
@@ -497,7 +523,7 @@ final class MetalPipeline implements BackendRenderPipeline {
 				bind(stack, compiler, model, SPVC_MSL_PUSH_CONSTANT_DESC_SET, SPVC_MSL_PUSH_CONSTANT_BINDING, MetalConst.PUSH_CONSTANTS_INDEX,
 					MetalConst.PUSH_CONSTANTS_INDEX);
 				compareSamplers(stack, context, compiler);
-				fetchSamplers(stack, context, compiler, SpirvResources.read(module.spv()), bindingSlots);
+				fetchSamplers(stack, context, compiler, resources, bindingSlots);
 				check(context, spvc_compiler_compile(compiler, out), "compile");
 				String msl = MemoryUtil.memUTF8(out.get(0));
 				return new Translated(msl, spvc_compiler_get_cleansed_entry_point_name(compiler, module.entryPoint(), model));
@@ -551,9 +577,17 @@ final class MetalPipeline implements BackendRenderPipeline {
 	 * with fewer than 16 samplers (Complementary's VERYHIGH composite1, its ULTRA composite). Depth images take the constant
 	 * comparison sampler (compareSamplers) and textures the stage only fetches from a constant one (fetchSamplers), neither a slot.
 	 * A stage that samples more than 16 textures cannot be built without argument buffers, which this backend does not make: it is
-	 * refused here with the names (spec S5).
+	 * refused here with the names (spec S5). So is an array of combined image samplers: SPIRV-Cross gives it one texture and one
+	 * sampler slot per element, but this backend binds one texture and one sampler per uniform, so the elements after the first
+	 * would sit on the slots of the next bindings and miss the 16-slot count (review of 0.3.1, finding 10; no shader of the game,
+	 * Sodium or Distant Horizons declares one).
 	 */
 	static int[] samplerSlots(String pipeline, String stage, SpirvResources resources, int bindings) {
+		List<String> arrays = resources.combined.stream().filter(SpirvResources.Combined::array).map(SpirvResources.Combined::name).toList();
+		if (!arrays.isEmpty()) {
+			throw new IllegalStateException("mcms-metal: " + pipeline + ": its " + stage + " stage declares an array of samplers, which this"
+				+ " backend cannot bind (one texture and one sampler slot per uniform): " + arrays);
+		}
 		int[] slots = new int[bindings];
 		Arrays.fill(slots, -1);
 		List<SpirvResources.Combined> sampled = resources.combined.stream()

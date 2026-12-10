@@ -5,9 +5,10 @@ import net.fabricmc.loader.api.FabricLoader;
 import org.jspecify.annotations.Nullable;
 
 /**
- * Whether Distant Horizons 3.3.4 or 3.4.0 runs and draws its terrain in this session (plan.md E7, "Decisions" item 8): the mod is
- * loaded at a version the engine is written for, and its "render LODs" option is on. The pack's macros
- * ({@code DISTANT_HORIZONS}, {@code DH_BLOCK_*}) follow this, so a pack sees the define exactly when DH draws.
+ * Whether a supported Distant Horizons 3.4 release (3.4.0 or 3.4.1, ADR 0015) runs and draws its terrain in this session
+ * (plan.md E7, "Decisions" item 8): the mod is loaded at a version the engine is written for, and its "render LODs"
+ * option is on. The pack's macros ({@code DISTANT_HORIZONS}, {@code DH_BLOCK_*}) follow this, so a pack sees the define
+ * exactly when DH draws.
  *
  * <p>DH's classes are touched only after the mod is confirmed loaded: the config entry lives in a nested class that
  * is loaded on first use, so the engine runs without DH and {@code McmsMetalMixinPlugin} can call the pure version
@@ -15,12 +16,13 @@ import org.jspecify.annotations.Nullable;
  */
 public final class DistantHorizonsRuntime {
 
-	/** The mod id and the Distant Horizons versions the engine's DH code is written for (3.3.4 and 3.4.0). */
+	/** The mod id and the Distant Horizons versions the engine's DH code knows (3.4.0 and 3.4.1 on MC 26.4). */
 	public static final String MOD_ID = "distanthorizons";
 	public static final String VERSION_334 = "3.3.4";
 	public static final String VERSION_340 = "3.4.0";
+	public static final String VERSION_341 = "3.4.1";
 
-	/** Terrain vertex strides in bytes for the supported Distant Horizons releases (16 in 3.3.4, 24 in 3.4.0). */
+	/** Terrain vertex strides in bytes (16 in legacy 3.3.4, 24 in 3.4.0 and 3.4.1). */
 	public static final int STRIDE_334 = 16;
 	public static final int STRIDE_340 = 24;
 
@@ -46,14 +48,24 @@ public final class DistantHorizonsRuntime {
 		return VERSION_340.equals(baseVersion(version));
 	}
 
-	/** Whether {@code version} is one of the Distant Horizons versions the shader engine supports (3.3.4 or 3.4.0). */
-	public static boolean supportedVersion(@Nullable String version) {
-		return is334(version) || is340(version);
+	/** Whether {@code version} names Distant Horizons 3.4.1 (ignoring any {@code +...} build suffix). */
+	public static boolean is341(@Nullable String version) {
+		return VERSION_341.equals(baseVersion(version));
 	}
 
-	/** Terrain vertex stride in bytes for {@code version}: 24 for DH 3.4.0, 16 otherwise. */
+	/** Whether {@code version} names a supported Distant Horizons 3.4 release (3.4.0 or 3.4.1). */
+	public static boolean is34(@Nullable String version) {
+		return is340(version) || is341(version);
+	}
+
+	/** Whether {@code version} is one of the Distant Horizons versions supported on MC 26.4 (3.4.0 or 3.4.1). */
+	public static boolean supportedVersion(@Nullable String version) {
+		return is34(version);
+	}
+
+	/** Terrain vertex stride in bytes for {@code version}: 24 for DH 3.4.0 / 3.4.1, 16 otherwise. */
 	public static int vertexStrideFor(@Nullable String version) {
-		return is340(version) ? STRIDE_340 : STRIDE_334;
+		return is34(version) ? STRIDE_340 : STRIDE_334;
 	}
 
 	/** Installed Distant Horizons version string, or null when DH is absent or Fabric is not booted. */
@@ -70,12 +82,12 @@ public final class DistantHorizonsRuntime {
 		}
 	}
 
-	/** Terrain vertex stride for the installed Distant Horizons release (24 for DH 3.4.0, 16 otherwise). */
+	/** Terrain vertex stride for the installed Distant Horizons release (24 for DH 3.4.0 / 3.4.1, 16 otherwise). */
 	public static int activeVertexStride() {
 		return vertexStrideFor(installedVersion());
 	}
 
-	/** Whether DH 3.3.4 or 3.4.0 is loaded and its rendering is enabled. False without DH. */
+	/** Whether DH 3.4.0 or 3.4.1 is loaded and its rendering is enabled. False without DH. */
 	public static boolean active() {
 		return supportedVersion(installedVersion()) && Settings.renderingEnabled();
 	}
