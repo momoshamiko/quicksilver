@@ -473,6 +473,16 @@ public final class GbufferPlans implements AutoCloseable {
 		default boolean clouds() {
 			return false;
 		}
+
+		/** Whether this variant draws a combined entity/item+glint pipeline whose TextureMat belongs to the glint overlay. */
+		default boolean combinedGlint() {
+			return false;
+		}
+
+		/** Companion glint-overlay variant replayed after the base draw of a combined glint pipeline, or null. */
+		default @Nullable PackVariant glintOverlay() {
+			return null;
+		}
 	}
 
 	/**
@@ -540,8 +550,18 @@ public final class GbufferPlans implements AutoCloseable {
 			ProgramTranslation.Reflection reflection,
 			List<ProgramRequest.TextureBinding> textures, List<ProgramRequest.ImageBinding> images,
 			List<ProgramRequest.BufferBinding> buffers, int perVertexIdSlot, int overlaySlot, PrologueFacts prologue,
-			boolean clouds, int group)
+			boolean clouds, int group, boolean combinedGlint, @Nullable PackVariant glintOverlay)
 			implements PackVariant {
+		Pack(long pso, long psoNoDepth, DepthBinding engineDepth, DepthBinding reversedDepth, boolean cull, boolean wireframe,
+				int primitive, String program, int renderStage, float alphaTestRef, boolean alphaTest,
+				ProgramTranslation.Reflection reflection,
+				List<ProgramRequest.TextureBinding> textures, List<ProgramRequest.ImageBinding> images,
+				List<ProgramRequest.BufferBinding> buffers, int perVertexIdSlot, int overlaySlot, PrologueFacts prologue,
+				boolean clouds, int group) {
+			this(pso, psoNoDepth, engineDepth, reversedDepth, cull, wireframe, primitive, program, renderStage, alphaTestRef,
+				alphaTest, reflection, textures, images, buffers, perVertexIdSlot, overlaySlot, prologue, clouds, group,
+				false, null);
+		}
 		@Override
 		public long pipeline(boolean hasDepth) {
 			return hasDepth ? this.pso : this.psoNoDepth;
@@ -1161,6 +1181,9 @@ public final class GbufferPlans implements AutoCloseable {
 						for (GbufferMapping.Domain domain : GbufferMapping.Domain.values()) {
 							if (plan.variant(kind, phase, domain) instanceof PackVariant pack) {
 								out.add(pack);
+								if (pack.glintOverlay() != null) {
+									out.add(pack.glintOverlay());
+								}
 							}
 						}
 					}
@@ -1181,7 +1204,9 @@ public final class GbufferPlans implements AutoCloseable {
 				for (PassKind kind : PassKind.values()) {
 					for (GbufferPhase phase : GbufferPhase.values()) {
 						for (GbufferMapping.Domain domain : GbufferMapping.Domain.values()) {
-							if (plan.variant(kind, phase, domain) instanceof PackVariant pack && pack.perVertexIdSlot() >= 0) {
+							if (plan.variant(kind, phase, domain) instanceof PackVariant pack
+									&& (pack.perVertexIdSlot() >= 0
+										|| (pack.glintOverlay() != null && pack.glintOverlay().perVertexIdSlot() >= 0))) {
 								return true;
 							}
 						}
@@ -1346,6 +1371,35 @@ public final class GbufferPlans implements AutoCloseable {
 			out.append(entry.getKey()).append(" (").append(entry.getValue()[0]).append("): ").append(reasons.get(entry.getKey()));
 		}
 		return out.toString();
+	}
+
+	/**
+	 * Depth state for a combined-glint companion overlay: null when the base pipeline has no depth state;
+	 * {@link CompareOp#EQUAL} without depth write when the base pipeline writes depth (so cutout holes left at deeper
+	 * background depth reject glint bleed); otherwise the base pipeline's own depth test without depth write. Preserves
+	 * the base pipeline's depth bias so {@link GameDepth#flipped} negates it consistently.
+	 */
+	static @Nullable DepthStencilState glintOverlayDepth(@Nullable DepthStencilState baseState) {
+		if (baseState == null) {
+			return null;
+		}
+		return baseState.writeDepth()
+			? new DepthStencilState(CompareOp.EQUAL, false,
+				baseState.depthBiasScaleFactor(), baseState.depthBiasConstant())
+			: new DepthStencilState(baseState.depthTest(), false,
+				baseState.depthBiasScaleFactor(), baseState.depthBiasConstant());
+	}
+
+	/** Whether a game pipeline declares {@code GlintSampler} in its bind-group layouts (combined entity/item+glint). */
+	static boolean hasGlintSampler(RenderPipeline game) {
+		for (BindGroupLayout group : game.getBindGroupLayouts()) {
+			for (BindGroupLayout.UniformDescription uniform : group.uniforms()) {
+				if (uniform.name().equals("GlintSampler")) {
+					return true;
+				}
+			}
+		}
+		return false;
 	}
 
 	/** The build's state: the phase unions, the pipeline caches and the handles it owns until it is finished. */
@@ -1538,6 +1592,9 @@ public final class GbufferPlans implements AutoCloseable {
 								.ifPresent(row -> chains.add(row.chain()));
 						}
 					}
+					if (GbufferMapping.isCombinedGlint(location) || location.equals("item_cutout")) {
+						chains.add(GbufferMapping.glintOverlayRow().chain());
+					}
 				}
 			}
 			GbufferMapping.row(PassKind.HAND, phase, "").ifPresent(row -> chains.add(row.chain()));
@@ -1601,6 +1658,9 @@ public final class GbufferPlans implements AutoCloseable {
 				boolean blends = blends(game);
 				boolean cuts = gameCuts(game);
 				boolean planned = plannedTerrain(game);
+				boolean combinedGlint = GbufferMapping.isCombinedGlint(location);
+				boolean buildGlintOverlay = combinedGlint || location.equals("item_cutout")
+					|| (GbufferMapping.table().containsKey(location) && hasGlintSampler(game));
 				PrimitiveTopology topology = game.getPrimitiveTopology();
 				for (PassKind kind : new PassKind[] {PassKind.GBUFFERS, PassKind.HAND}) {
 					for (GbufferPhase phase : GbufferPhase.values()) {
@@ -1613,6 +1673,10 @@ public final class GbufferPlans implements AutoCloseable {
 								cells.add(new Cell(clouds, format, topology, phase, row.get().chain(), gameBlend(game),
 									cuts, planned));
 							}
+						}
+						if (buildGlintOverlay && format != null) {
+							cells.add(new Cell(false, format, topology, phase, GbufferMapping.glintOverlayRow().chain(),
+								BlendFunction.GLINT, cuts, planned));
 						}
 					}
 				}
@@ -1689,6 +1753,9 @@ public final class GbufferPlans implements AutoCloseable {
 			VertexFormat format = game.getVertexFormatBindings().isEmpty() ? null : game.getVertexFormatBinding(0);
 			PrimitiveTopology topology = game.getPrimitiveTopology();
 			boolean blends = blends(game);
+			boolean combinedGlint = GbufferMapping.isCombinedGlint(location);
+			boolean buildGlintOverlay = combinedGlint || location.equals("item_cutout")
+				|| (GbufferMapping.table().containsKey(location) && hasGlintSampler(game));
 			Variant[][][] variants = new Variant[PassKind.values().length][GbufferPhase.values().length][GbufferMapping.Domain.values().length];
 			GameVariant[][][][] groupVariants = new GameVariant[PassKind.values().length][GbufferPhase.values().length][GbufferMapping.Domain.values().length][];
 			String[][][] reasons = new String[PassKind.values().length][GbufferPhase.values().length][GbufferMapping.Domain.values().length];
@@ -1697,6 +1764,8 @@ public final class GbufferPlans implements AutoCloseable {
 					if (!contains(GbufferMapping.phases(kind, location), phase)) {
 						continue;
 					}
+					PackVariant glintOverlay = buildGlintOverlay && format != null
+						? firstGlintOverlay(phase, game, format, topology) : null;
 					for (GbufferMapping.Domain domain : GbufferMapping.Domain.values()) {
 						Optional<GbufferMapping.Row> row = GbufferMapping.row(kind, phase, location, domain, blends);
 						// A location the table does not name (the screen effects, item_cutout, ...) has no pack program
@@ -1705,7 +1774,7 @@ public final class GbufferPlans implements AutoCloseable {
 						Found found = row.isEmpty() ? new Found(null, "the location names no pack program")
 							: format == null && isClouds(game) ? firstClouds(row.get(), phase, topology, game)
 							: format == null ? new Found(null, "the game pipeline has no vertex format")
-							: firstPack(row.get(), phase, game, format, topology);
+							: firstPack(row.get(), phase, game, format, topology, combinedGlint, glintOverlay);
 						Variant variant = found.variant();
 						String why = found.reason();
 						if (variant == null) {
@@ -1829,7 +1898,7 @@ public final class GbufferPlans implements AutoCloseable {
 
 		/** The first program of the row's chain that builds for this pipeline, with the reasons the others did not. */
 		private Found firstPack(GbufferMapping.Row row, GbufferPhase phase, RenderPipeline game, VertexFormat format,
-				PrimitiveTopology topology) {
+				PrimitiveTopology topology, boolean combinedGlint, @Nullable PackVariant glintOverlay) {
 			StringBuilder reasons = new StringBuilder();
 			for (String name : row.chain()) {
 				ResolvedProgram program = this.runnable.get(programName(name));
@@ -1841,11 +1910,47 @@ public final class GbufferPlans implements AutoCloseable {
 					plannedTerrain(game));
 				if (built.pso() != 0) {
 					int group = groupOf(phase, program.name());
-					return new Found(pack(built, program, group, GbufferMapping.renderStage(row.renderStage()), game), "");
+					return new Found(pack(built, program, group, GbufferMapping.renderStage(row.renderStage()), game,
+						combinedGlint, glintOverlay), "");
 				}
 				reasons.append(name).append(": ").append(built.reason()).append("; ");
 			}
 			return new Found(null, reasons.isEmpty() ? "the row names no program" : reasons.toString());
+		}
+
+		/**
+		 * The companion glint-overlay variant for a combined entity/item+glint pipeline (gbuffers_armor_glint ->
+		 * gbuffers_textured -> gbuffers_basic): additive {@link BlendFunction#GLINT} unless overridden by a pack blend
+		 * directive, {@link CompareOp#EQUAL} with no depth write when the base pipeline writes depth (so cutout holes
+		 * left at deeper background depth reject glint bleed), the base pipeline's own compare when it does not write
+		 * depth, or no depth state when the base pipeline has none, preserving the base pipeline's depth bias, culling,
+		 * and wireframe mode. Null when no program builds.
+		 */
+		private @Nullable PackVariant firstGlintOverlay(GbufferPhase phase, RenderPipeline game, VertexFormat format,
+				PrimitiveTopology topology) {
+			GbufferMapping.Row row = GbufferMapping.glintOverlayRow();
+			boolean cuts = gameCuts(game);
+			boolean planned = plannedTerrain(game);
+			DepthStencilState glintDepth = glintOverlayDepth(game.getDepthStencilState());
+			for (String name : row.chain()) {
+				ResolvedProgram program = this.runnable.get(programName(name));
+				if (program == null) {
+					continue;
+				}
+				Built built = pipeline(program, phase, format, topology, BlendFunction.GLINT, cuts, planned);
+				if (built.pso() != 0) {
+					int group = groupOf(phase, program.name());
+					float alphaTestRef = alphaTestRef(program, 0f);
+					boolean alphaTest = hasAlphaTest(program, cuts, planned);
+					return new Pack(built.pso(), built.psoNoDepth(), binding(GameDepth.flipped(glintDepth)),
+						binding(glintDepth), game.isCull(),
+						game.getPolygonMode() == PolygonMode.WIREFRAME, MetalBridge.primitive(topology),
+						program.name(), GbufferMapping.renderStage(row.renderStage()), alphaTestRef, alphaTest,
+						built.reflection(), built.textures(), built.images(), built.buffers(),
+						built.perVertexIdSlot(), built.overlaySlot(), built.prologue(), false, group, false, null);
+				}
+			}
+			return null;
 		}
 
 		/** Whether the pipeline is a clouds pipeline: no vertex format, and a bind group names the CloudFaces texel buffer. */
@@ -2179,15 +2284,24 @@ public final class GbufferPlans implements AutoCloseable {
 		 * not say whether the rule asked for the test.
 		 */
 		private float alphaTestRef(ResolvedProgram program, RenderPipeline game) {
+			return alphaTestRef(program, defaultAlphaTestRef(game));
+		}
+
+		private float alphaTestRef(ResolvedProgram program, float fallback) {
 			ShaderProperties.AlphaTest test = this.model.properties().alphaTestOf(program).orElse(null);
 			if (test == null) {
-				return defaultAlphaTestRef(game);
+				return fallback;
 			}
 			return test.off() ? 0f : (float) test.ref();
 		}
 
 		/** The variant of a built pipeline for one game pipeline: both depth bindings, its rasteriser state and its per-draw values. */
 		private Pack pack(Built built, ResolvedProgram program, int group, int renderStage, RenderPipeline game) {
+			return pack(built, program, group, renderStage, game, false, null);
+		}
+
+		private Pack pack(Built built, ResolvedProgram program, int group, int renderStage, RenderPipeline game,
+				boolean combinedGlint, @Nullable PackVariant glintOverlay) {
 			DepthStencilState state = game.getDepthStencilState();
 			float alphaTestRef = alphaTestRef(program, game);
 			// ADR 0010: the variant's function is the one built under this pipeline's fact; the per-draw reference stays
@@ -2196,7 +2310,8 @@ public final class GbufferPlans implements AutoCloseable {
 			return new Pack(built.pso(), built.psoNoDepth(), binding(GameDepth.flipped(state)), binding(state), game.isCull(),
 				game.getPolygonMode() == PolygonMode.WIREFRAME, MetalBridge.primitive(game.getPrimitiveTopology()), program.name(),
 				renderStage, alphaTestRef, alphaTest, built.reflection(), built.textures(), built.images(), built.buffers(),
-				built.perVertexIdSlot(), built.overlaySlot(), built.prologue(), isClouds(game), group);
+				built.perVertexIdSlot(), built.overlaySlot(), built.prologue(), isClouds(game), group, combinedGlint,
+				glintOverlay);
 		}
 
 		/**

@@ -74,6 +74,18 @@ public final class GbufferMapping {
 	private static final Row ENTITIES_TRANSLUCENT_ROW = new Row(concat("entities_translucent", ENTITIES), "ENTITIES");
 	private static final Row BLOCK_ROW = new Row(BLOCK, "BLOCK_ENTITIES");
 	private static final Row BLOCK_TRANSLUCENT_ROW = new Row(concat("block_translucent", BLOCK), "BLOCK_ENTITIES");
+	/** The companion glint overlay row used by standalone glint pipelines and combined entity/item+glint overlays. */
+	private static final Row GLINT_OVERLAY_ROW = new Row(of("armor_glint", "textured", "basic"), "ENTITIES");
+	/**
+	 * Dedicated combined entity/item+glint pipeline locations in MC 26.3: full geometry draws whose Sampler0 is the base
+	 * texture and GlintSampler the foil. (MC 26.3's {@code ITEM_CUTOUT_GLINT} and {@code ITEM_CUTOUT_GLINT_SPECIAL} share
+	 * location {@code item_cutout} with plain {@code ITEM_CUTOUT} and are distinguished by their {@code GlintSampler}
+	 * uniform binding.)
+	 */
+	private static final java.util.Set<String> COMBINED_GLINT_LOCATIONS = java.util.Set.of(
+		"entity_solid_glint",
+		"armor_cutout_no_cull_glint",
+		"item_translucent_glint");
 
 	private static final Map<String, Row> LOCATIONS = Map.ofEntries(
 		// Sky pass (engine-entity-draws.md section 5: the sky-pass membership note).
@@ -137,13 +149,14 @@ public final class GbufferMapping {
 		Map.entry("text_polygon_offset", new Row(ENTITIES, "ENTITIES")),
 		Map.entry("text_grayscale_see_through", new Row(ENTITIES, "ENTITIES")),
 		Map.entry("text_grayscale_polygon_offset", new Row(ENTITIES, "ENTITIES")),
-		// Leash and glint (leash is gbuffers_basic's geometry; the glint foil maps to armor_glint).
+		// Leash and glint (leash is gbuffers_basic's geometry; standalone glint foils map to armor_glint; combined
+		// entity/item+glint pipelines draw full geometry through their base entity chains plus a companion glint overlay).
 		Map.entry("leash", new Row(of("basic"), "ENTITIES")),
-		Map.entry("glint", new Row(of("armor_glint", "textured", "basic"), "ENTITIES")),
-		Map.entry("glint_special", new Row(of("armor_glint", "textured", "basic"), "ENTITIES")),
-		Map.entry("entity_solid_glint", new Row(of("armor_glint", "textured", "basic"), "ENTITIES")),
-		Map.entry("armor_cutout_no_cull_glint", new Row(of("armor_glint", "textured", "basic"), "ENTITIES")),
-		Map.entry("item_translucent_glint", new Row(of("armor_glint", "textured", "basic"), "ENTITIES")),
+		Map.entry("glint", GLINT_OVERLAY_ROW),
+		Map.entry("glint_special", GLINT_OVERLAY_ROW),
+		Map.entry("entity_solid_glint", new Row(ENTITIES, "ENTITIES")),
+		Map.entry("armor_cutout_no_cull_glint", new Row(ENTITIES, "ENTITIES")),
+		Map.entry("item_translucent_glint", new Row(concat("entities_translucent", ENTITIES), "ENTITIES")),
 		// Particles, weather, clouds, world border, lightning.
 		Map.entry("opaque_particle", new Row(concat("particles", TEXTURED_LIT), "PARTICLES")),
 		Map.entry("translucent_particle", new Row(of("particles_translucent", "particles", "textured_lit", "textured",
@@ -286,11 +299,23 @@ public final class GbufferMapping {
 	/**
 	 * The overlays the shadow pass does not draw (nit 25; E5 decision). The docs name only entities and the beacon beam for
 	 * {@code shadow_entities}. The blob shadow under a mob ({@code entity_shadow}) is a ground decal, not geometry the light
-	 * sees. The enchantment glint is a second draw of an item's or armour's own geometry, which the entity already casts.
-	 * The spider and enderman eyes ({@code eyes}) are emissive overlays. None of them casts.
+	 * sees. Standalone enchantment glint ({@code glint}, {@code glint_special}) is a second overlay draw of an item's or
+	 * armour's own geometry, which the entity already casts; combined entity/item+glint pipelines carry the base geometry
+	 * itself and must cast shadows. The spider and enderman eyes ({@code eyes}) are emissive overlays.
 	 */
 	private static boolean shadowOverlay(String location) {
-		return location.equals("entity_shadow") || location.equals("eyes") || location.contains("glint");
+		return location.equals("entity_shadow") || location.equals("eyes")
+			|| location.equals("glint") || location.equals("glint_special");
+	}
+
+	/** Whether {@code location} is a dedicated combined entity/item+glint location (base geometry + GlintSampler foil). */
+	public static boolean isCombinedGlint(String location) {
+		return COMBINED_GLINT_LOCATIONS.contains(location);
+	}
+
+	/** The glint overlay mapping row ({@code armor_glint -> textured -> basic}, stage {@code ENTITIES}). */
+	public static Row glintOverlayRow() {
+		return GLINT_OVERLAY_ROW;
 	}
 
 	/** The phases each location draws in (engine-entity-draws.md section 5's pass/phase column). */

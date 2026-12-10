@@ -81,12 +81,18 @@ final class MetalPipeline implements BackendRenderPipeline {
 	private final MetalEncoder encoder;
 	private boolean closed;
 
-	private MetalPipeline(MetalEncoder encoder, long withDepth, long withoutDepth, long depthState, CreateInfo info, int[] vertexSamplers, int[] fragmentSamplers) {
+	private MetalPipeline(MetalEncoder encoder, long withDepth, long withoutDepth, long depthState, CreateInfo info,
+			int[] vertexSamplers, int[] fragmentSamplers) {
+		this(encoder, withDepth, withoutDepth, depthState, info, vertexSamplers, fragmentSamplers, null);
+	}
+
+	private MetalPipeline(MetalEncoder encoder, long withDepth, long withoutDepth, long depthState, CreateInfo info,
+			int[] vertexSamplers, int[] fragmentSamplers, int @Nullable [] vertexStridesOverride) {
 		this.encoder = encoder;
 		this.withDepth = withDepth;
 		this.withoutDepth = withoutDepth;
-		this.vertexStrides = info.vertexBuffers().stream()
-			.mapToInt(BackendRenderPipeline.CreateInfo.VertexBuffer::stride).toArray();
+		this.vertexStrides = vertexStridesOverride != null ? vertexStridesOverride.clone()
+			: info.vertexBuffers().stream().mapToInt(BackendRenderPipeline.CreateInfo.VertexBuffer::stride).toArray();
 		this.depthState = depthState;
 		this.name = info.name();
 		this.uniforms = info.uniforms();
@@ -108,7 +114,13 @@ final class MetalPipeline implements BackendRenderPipeline {
 	static MetalPipeline detached(String name, List<BindGroupLayout.UniformDescription> uniforms) {
 		CreateInfo info = new CreateInfo(name, List.of(), List.of(), List.of(), List.copyOf(uniforms), 0, null,
 			PolygonMode.FILL, false, List.of(), PrimitiveTopology.TRIANGLES);
-		return new MetalPipeline(null, 0, 0, 0, info, new int[0], new int[0]);
+		return new MetalPipeline(null, 0, 0, 0, info, new int[0], new int[0], null);
+	}
+
+	static MetalPipeline detached(String name, List<BindGroupLayout.UniformDescription> uniforms, int... vertexStrides) {
+		CreateInfo info = new CreateInfo(name, List.of(), List.of(), List.of(), List.copyOf(uniforms), 0, null,
+			PolygonMode.FILL, false, List.of(), PrimitiveTopology.TRIANGLES);
+		return new MetalPipeline(null, 0, 0, 0, info, new int[0], new int[0], vertexStrides);
 	}
 
 	/**

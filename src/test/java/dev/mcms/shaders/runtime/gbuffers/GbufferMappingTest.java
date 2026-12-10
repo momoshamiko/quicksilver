@@ -112,13 +112,29 @@ class GbufferMappingTest {
 
 	@Test
 	void everyFoilTakesTheArmorGlintProgramWithItsDocumentedFallback() {
-		// gbuffers_armor_glint: the enchantment effect on items and armor, falling back to gbuffers_textured
-		// (engine-pack-format.md section 2; Iris reference table).
+		// gbuffers_armor_glint: standalone enchantment foil pipelines (glint, glint_special), falling back to
+		// gbuffers_textured (engine-pack-format.md section 2; Iris reference table).
 		List<String> glint = List.of("armor_glint", "textured", "basic");
-		for (String location : List.of("glint", "glint_special", "entity_solid_glint", "armor_cutout_no_cull_glint",
-			"item_translucent_glint")) {
+		assertEquals(glint, GbufferMapping.glintOverlayRow().chain());
+		assertEquals("ENTITIES", GbufferMapping.glintOverlayRow().renderStage());
+		for (String location : List.of("glint", "glint_special")) {
 			assertEquals(glint, GbufferMapping.table().get(location).chain(), location + " must take gbuffers_armor_glint");
+			assertFalse(GbufferMapping.isCombinedGlint(location), location + " is standalone glint, not combined");
 		}
+		// Combined entity/item+glint pipelines carry full entity/item geometry: they map to their base entity/item
+		// chains and replay a companion armor_glint overlay.
+		List<String> entities = List.of("entities", "textured_lit", "textured", "basic");
+		for (String location : List.of("entity_solid_glint", "armor_cutout_no_cull_glint")) {
+			assertEquals(entities, GbufferMapping.table().get(location).chain(), location + " must take gbuffers_entities");
+			assertEquals("ENTITIES", GbufferMapping.table().get(location).renderStage(), location);
+			assertTrue(GbufferMapping.isCombinedGlint(location), location + " must be marked combined glint");
+		}
+		List<String> translucent = List.of("entities_translucent", "entities", "textured_lit", "textured", "basic");
+		assertEquals(translucent, GbufferMapping.table().get("item_translucent_glint").chain(),
+			"item_translucent_glint must take gbuffers_entities_translucent");
+		assertEquals("ENTITIES", GbufferMapping.table().get("item_translucent_glint").renderStage());
+		assertTrue(GbufferMapping.isCombinedGlint("item_translucent_glint"),
+			"item_translucent_glint must be marked combined glint");
 	}
 
 	@Test

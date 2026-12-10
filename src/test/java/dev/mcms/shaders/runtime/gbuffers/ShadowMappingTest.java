@@ -88,11 +88,18 @@ class ShadowMappingTest {
 
 	@Test
 	void theBlobShadowGlintAndEyesCastNothing() {
-		// Nit 25 (E5): the docs name entities and the beacon beam for shadow_entities; these three are overlays or decals.
-		for (String location : new String[] {"entity_shadow", "eyes", "glint", "glint_special", "entity_solid_glint",
-			"armor_cutout_no_cull_glint", "item_translucent_glint"}) {
+		// Nit 25 (E5): the docs name entities and the beacon beam for shadow_entities; these overlays/decals cast nothing.
+		for (String location : new String[] {"entity_shadow", "eyes", "glint", "glint_special"}) {
 			assertFalse(hasShadowRow(location, GbufferMapping.Domain.ENTITY), location);
 			assertFalse(hasShadowRow(location, GbufferMapping.Domain.BLOCK_ENTITY), location);
+		}
+	}
+
+	@Test
+	void combinedGlintEntitiesAndItemsCastShadows() {
+		for (String location : new String[] {"entity_solid_glint", "armor_cutout_no_cull_glint", "item_translucent_glint"}) {
+			assertEquals(List.of("shadow_entities", "shadow"), chain(location, GbufferMapping.Domain.ENTITY), location);
+			assertEquals(List.of("shadow_block", "shadow"), chain(location, GbufferMapping.Domain.BLOCK_ENTITY), location);
 		}
 	}
 

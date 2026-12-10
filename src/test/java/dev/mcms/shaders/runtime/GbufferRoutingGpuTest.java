@@ -58,6 +58,10 @@ import org.junit.jupiter.api.Test;
  * results/2026-11-19-ril562-alpharef), so the variants of {@code cutout_terrain}, {@code cutout_terrain_multidraw}
  * and Sodium's {@code cutout_terrain} read {@code stage=8} (10 before): 6 lines in the mcms-classes dump and 30 in the
  * Complementary dump (its shadow variants too, still {@code shadow_cutout}); no other line changed.
+ * <p>Combined entity/item+glint fix: both digests ({@code mcms-classes} and {@code complementary-overworld}) were
+ * re-derived after routing the combined entity/item+glint locations ({@code entity_solid_glint},
+ * {@code armor_cutout_no_cull_glint}, {@code item_translucent_glint} [36]/[44]) to their base entity/item and shadow
+ * chains with a companion {@code gbuffers_armor_glint} overlay instead of standalone {@code armor_glint} with no shadow.
  */
 @Tag("gpu")
 class GbufferRoutingGpuTest {
