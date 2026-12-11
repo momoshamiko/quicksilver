@@ -86,6 +86,26 @@ public final class TerrainEngine {
 		return extended;
 	}
 
+	/**
+	 * Clears Sodium's static {@code ShaderChunkRenderer} pipeline caches when a newly constructed renderer uses a
+	 * different {@code ChunkVertexType} than the previous one (for example when shaders toggle between the 44-byte
+	 * extended vertex format and Sodium's 20-byte compact format). Sodium keys those caches only on the render pass and
+	 * leaves {@code ShaderChunkRenderer.delete()} empty, so without clearing on a vertex-type transition the new
+	 * renderer would keep binding pipelines compiled for the previous stride.
+	 *
+	 * @return {@code true} if {@code previousVertexType} was non-null and differed by identity from
+	 *         {@code currentVertexType}, in which case both {@code programs} and {@code oitPrograms} were cleared
+	 */
+	public static boolean clearStaleTerrainPipelines(@Nullable Object previousVertexType, Object currentVertexType,
+			Map<?, ?> programs, Map<?, ?> oitPrograms) {
+		if (previousVertexType == null || previousVertexType == currentVertexType) {
+			return false;
+		}
+		programs.clear();
+		oitPrograms.clear();
+		return true;
+	}
+
 	/** The pack's id of the block state, -1 while no set is active or the pack lists it nowhere. */
 	public static int blockIdOf(BlockState state) {
 		return blockIds.idOf(state);

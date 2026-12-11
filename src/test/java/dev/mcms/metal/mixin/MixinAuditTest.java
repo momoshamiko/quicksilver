@@ -56,7 +56,9 @@ import org.objectweb.asm.tree.MethodNode;
  * target's return value, then none or all of the target's arguments, and returns its type; {@code @ModifyVariable} (only
  * with {@code argsOnly}) takes and returns the type of the target argument it selects, then none or all of the target's
  * arguments; {@code @ModifyConstant} takes and returns each constant's type, and every constant occurs in the target;</li>
- * <li>{@code @Accessor} and {@code @Invoker} names resolve to a field or method of the target with the matching type.</li>
+ * <li>{@code @Accessor} and {@code @Invoker} names resolve to a field or method of the target with the matching type;</li>
+ * <li>{@code @Shadow} fields resolve to a field of the target (or a superclass) with the matching descriptor, staticness
+ * and {@code @Final} modifier.</li>
  * </ul>
  * {@code @Coerce} relaxes the type of its parameter. An injector this audit does not check fails the test, so a new kind
  * of handler needs its rule here first. Run from the mod folder ({@code mod/mcms-metal}); the Gradle test task does.
@@ -72,6 +74,8 @@ final class MixinAuditTest {
 	private static final Map<String, String> UNREGISTERED = Map.of();
 
 	private static final String MIXIN = "Lorg/spongepowered/asm/mixin/Mixin;";
+	private static final String SHADOW = "Lorg/spongepowered/asm/mixin/Shadow;";
+	private static final String FINAL = "Lorg/spongepowered/asm/mixin/Final;";
 	private static final String INJECT = "Lorg/spongepowered/asm/mixin/injection/Inject;";
 	private static final String REDIRECT = "Lorg/spongepowered/asm/mixin/injection/Redirect;";
 	private static final String MODIFY_ARG = "Lorg/spongepowered/asm/mixin/injection/ModifyArg;";
@@ -174,9 +178,18 @@ final class MixinAuditTest {
 
 	@Test
 	void distantHorizonsMixinsFollowTheRulesAgainstDh340() throws IOException {
-		String paths = System.getProperty("mcms.audit.dh340");
+		auditDistantHorizonsPass("mcms.audit.dh340", "3.4.0");
+	}
+
+	@Test
+	void distantHorizonsMixinsFollowTheRulesAgainstDh341() throws IOException {
+		auditDistantHorizonsPass("mcms.audit.dh341", "3.4.1");
+	}
+
+	private void auditDistantHorizonsPass(String prop, String version) throws IOException {
+		String paths = System.getProperty(prop);
 		if (paths == null) {
-			throw new IllegalStateException("the DH 3.4.0 classpath comes from build.gradle: run the audit with Gradle");
+			throw new IllegalStateException("the DH " + version + " classpath comes from build.gradle: run the audit with Gradle");
 		}
 		try (URLClassLoader loader = new URLClassLoader(urls(paths), ClassLoader.getPlatformClassLoader())) {
 			Classes classes = new Classes(loader);
@@ -184,19 +197,19 @@ final class MixinAuditTest {
 			Set<String> audited = new TreeSet<>();
 			for (String name : registered()) {
 				if (name.startsWith("DistantHorizons")
-						&& McmsMetalMixinPlugin.mixinApplies(name, "0.9.3", "3.4.0", true, true, true)) {
+						&& McmsMetalMixinPlugin.mixinApplies(name, "0.9.3", version, true, true, true)) {
 					audited.add(name);
 					problems.addAll(auditMixin(classes, name));
 				}
 			}
 			assertTrue(audited.contains("DistantHorizonsRenderApiMixin"),
-				"DH 3.4.0 audit must cover DistantHorizonsRenderApiMixin");
+				"DH " + version + " audit must cover DistantHorizonsRenderApiMixin");
 			assertTrue(audited.contains("DistantHorizons34TerrainRenderMixin"),
-				"DH 3.4.0 audit must cover DistantHorizons34TerrainRenderMixin");
+				"DH " + version + " audit must cover DistantHorizons34TerrainRenderMixin");
 			assertTrue(!audited.contains("DistantHorizonsTerrainRenderMixin"),
-				"DH 3.3.4 terrain render mixin must not apply on DH 3.4.0");
+				"DH 3.3.4 terrain render mixin must not apply on DH " + version);
 			assertTrue(audited.size() >= 7,
-				"DH 3.4.0 audit expected at least 7 DH mixins, audited: " + audited);
+				"DH " + version + " audit expected at least 7 DH mixins, audited: " + audited);
 			assertNoProblems(problems);
 		}
 	}
@@ -210,11 +223,15 @@ final class MixinAuditTest {
 		try (URLClassLoader loader = new URLClassLoader(urls(paths), ClassLoader.getPlatformClassLoader())) {
 			Classes classes = new Classes(loader);
 			List<String> problems = new ArrayList<>();
+			Set<String> audited = new TreeSet<>();
 			for (String name : registered()) {
 				if (name.startsWith("Sodium")) {
+					audited.add(name);
 					problems.addAll(auditMixin(classes, name));
 				}
 			}
+			assertTrue(audited.contains("SodiumEngineShaderChunkRendererMixin"),
+				"Sodium " + label + " audit must cover SodiumEngineShaderChunkRendererMixin");
 			assertNoProblems(problems);
 		}
 	}
@@ -321,6 +338,27 @@ final class MixinAuditTest {
 		assertEquals(List.of("nearClip()F loads no constant 0.8"),
 			modifyConstantProblems(takesFloat, Type.FLOAT_TYPE, List.of(0.8f), body));
 		assertEquals(1, modifyConstantProblems(new Type[] { Type.INT_TYPE }, Type.INT_TYPE, List.of(0.9f), body).size());
+	}
+
+	@Test
+	void aShadowFieldMustExistWithMatchingTypeStaticnessAndFinality() {
+		FieldNode targetField = new FieldNode(Opcodes.ACC_PRIVATE | Opcodes.ACC_STATIC | Opcodes.ACC_FINAL,
+			"programs", "Ljava/util/Map;", null, null);
+		FieldNode nonFinalTarget = new FieldNode(Opcodes.ACC_PRIVATE | Opcodes.ACC_STATIC,
+			"programs", "Ljava/util/Map;", null, null);
+
+		FieldNode ok = new FieldNode(Opcodes.ACC_PRIVATE | Opcodes.ACC_STATIC, "programs", "Ljava/util/Map;", null, null);
+		assertTrue(shadowFieldProblems(ok, "programs", true, targetField, "example/Target").isEmpty());
+		assertEquals(1, shadowFieldProblems(ok, "programs", true, null, "example/Target").size());
+
+		FieldNode wrongType = new FieldNode(Opcodes.ACC_PRIVATE | Opcodes.ACC_STATIC, "programs", "Ljava/util/List;", null, null);
+		assertEquals(1, shadowFieldProblems(wrongType, "programs", true, targetField, "example/Target").size());
+
+		FieldNode wrongStatic = new FieldNode(Opcodes.ACC_PRIVATE, "programs", "Ljava/util/Map;", null, null);
+		assertEquals(1, shadowFieldProblems(wrongStatic, "programs", true, targetField, "example/Target").size());
+
+		assertEquals(1, shadowFieldProblems(ok, "programs", true, nonFinalTarget, "example/Target").size());
+		assertTrue(shadowFieldProblems(ok, "programs", false, nonFinalTarget, "example/Target").isEmpty());
 	}
 
 	private static List<String> injectRules(String handlerDesc, String targetDesc, boolean capturesLocals) {
@@ -651,6 +689,14 @@ final class MixinAuditTest {
 			return List.of(simpleName + ": target " + targets.get(0).replace('/', '.') + " is not on the test classpath");
 		}
 		List<String> out = new ArrayList<>();
+		for (FieldNode field : mixin.fields) {
+			List<AnnotationNode> fieldAnnotations = all(field.visibleAnnotations, field.invisibleAnnotations);
+			AnnotationNode shadow = find(fieldAnnotations, SHADOW);
+			if (shadow != null) {
+				boolean markedFinal = find(fieldAnnotations, FINAL) != null;
+				checkShadowField(simpleName + "#" + field.name, field, shadow, markedFinal, target, classes, out);
+			}
+		}
 		for (MethodNode handler : mixin.methods) {
 			String where = simpleName + "#" + handler.name;
 			for (AnnotationNode a : annotations(handler)) {
@@ -869,6 +915,51 @@ final class MixinAuditTest {
 			}
 		}
 		out.add(where + ": " + target.name + " has no method " + name + handler.desc);
+	}
+
+	private static void checkShadowField(String where, FieldNode field, AnnotationNode shadow, boolean markedFinal,
+			ClassNode target, Classes classes, List<String> out) {
+		Object prefixValue = value(shadow, "prefix");
+		String prefix = prefixValue instanceof String s ? s : "shadow$";
+		String name = field.name.startsWith(prefix) ? field.name.substring(prefix.length()) : field.name;
+		FieldNode found = findField(classes, target.name, name);
+		add(out, where, shadowFieldProblems(field, name, markedFinal, found, target.name));
+	}
+
+	/** Mixin's rule for {@code @Shadow} fields: target (or superclass) declares it with matching type, staticness and {@code @Final}. */
+	static List<String> shadowFieldProblems(FieldNode shadowField, String targetName, boolean markedFinal,
+			FieldNode targetField, String targetOwner) {
+		if (targetField == null) {
+			return List.of("@Shadow field '" + targetName + "' is not found in " + targetOwner + " or its supertypes");
+		}
+		List<String> out = new ArrayList<>();
+		if (!targetField.desc.equals(shadowField.desc)) {
+			out.add("@Shadow field '" + targetName + "' has type " + simple(Type.getType(shadowField.desc))
+				+ ", but " + targetOwner + " declares " + simple(Type.getType(targetField.desc)));
+		}
+		boolean shadowStatic = (shadowField.access & Opcodes.ACC_STATIC) != 0;
+		boolean targetStatic = (targetField.access & Opcodes.ACC_STATIC) != 0;
+		if (shadowStatic != targetStatic) {
+			out.add("@Shadow field '" + targetName + "' is " + (shadowStatic ? "static" : "instance")
+				+ ", but " + targetOwner + " declares it " + (targetStatic ? "static" : "instance"));
+		}
+		if (markedFinal && (targetField.access & Opcodes.ACC_FINAL) == 0) {
+			out.add("@Shadow @Final field '" + targetName + "' is not final in " + targetOwner);
+		}
+		return out;
+	}
+
+	private static FieldNode findField(Classes classes, String owner, String name) {
+		ClassNode c = classes.get(owner);
+		if (c == null) {
+			return null;
+		}
+		for (FieldNode f : c.fields) {
+			if (f.name.equals(name)) {
+				return f;
+			}
+		}
+		return c.superName == null ? null : findField(classes, c.superName, name);
 	}
 
 	/** The target methods a handler's {@code method} strings name; each must name exactly one. */

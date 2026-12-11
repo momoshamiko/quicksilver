@@ -10,6 +10,7 @@
  * 2026-10-16: the driver string names the mod by its public name, Quicksilver.
  * 2026-11-13 (E3): the device's close shuts the shader engine down first (plan.md E3's release rule), so its targets,
  * pipelines and loader release while this device is still alive to take the calls.
+ * 2026-12-11: dropped the leading "Metal " from the driver string so F3 prints "Metal Quicksilver ..." instead of "Metal Metal ...".
  */
 package dev.mcms.metal;
 
@@ -123,7 +124,7 @@ final class MetalDevice implements GpuDeviceBackend {
 			this.arenaReserve = reserve.bytes();
 			LOG.info("Sodium arena reserve {} bytes: {}", reserve.bytes(), reserve.reason());
 			this.info = new DeviceInfo(
-				MemoryUtil.memUTF8(name), "Apple", "Metal (Quicksilver 0.2.8, from mcopt 0.3.0-alpha.2)", true, "Metal", 1.0F,
+				MemoryUtil.memUTF8(name), "Apple", "Quicksilver 0.2.9 (from mcopt 0.3.0-alpha.2)", true, "Metal", 1.0F,
 				new DeviceLimits(16, 256, 16384, Native.maxBufferLength(this.ctx), Integer.MAX_VALUE, 8, Integer.MAX_VALUE),
 				// Every multi-draw form is a native loop of Metal draws, so all of them are "supported".
 				new DeviceFeatures(true, true, true, true, true, true, true, true),

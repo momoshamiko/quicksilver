@@ -11,10 +11,10 @@ import org.spongepowered.asm.mixin.injection.Inject;
 import org.spongepowered.asm.mixin.injection.callback.CallbackInfo;
 
 /**
- * The head of Distant Horizons 3.4.0's terrain render ({@code BlazeDhTerrainRenderer.render(DhApiRenderParam,
+ * The head of Distant Horizons 3.4.x's terrain render ({@code BlazeDhTerrainRenderer.render(DhApiRenderParam,
  * EDhApiTerrainRenderPass, IDhApiReadOnlyList)}). The handler tells the engine which pass is starting
  * ({@link DistantHorizonsDriver#onTerrainRender}), and takes DH's projection from the opaque pass. It does nothing while
- * the engine does not serve DH, so DH's own rendering is unchanged then. Gated to DH 3.4.0 by
+ * the engine does not serve DH, so DH's own rendering is unchanged then. Gated to DH 3.4.0 and 3.4.1 by
  * {@link McmsMetalMixinPlugin}; DH 3.3.4 uses {@link DistantHorizonsTerrainRenderMixin}.
  */
 @Mixin(BlazeDhTerrainRenderer.class)

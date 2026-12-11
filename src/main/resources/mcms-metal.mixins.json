@@ -50,6 +50,7 @@
 		"SodiumSharedArenaMixin",
 		"SodiumEngineStartMixin",
 		"SodiumEngineMeshFormatsMixin",
+		"SodiumEngineShaderChunkRendererMixin",
 		"SodiumEngineVertexMixin",
 		"SodiumEngineBlockRendererMixin",
 		"SodiumEngineFluidRendererMixin",

@@ -85,6 +85,15 @@ public final class ShadowTerrain {
 	 */
 	public static final float LIST_MARGIN = 16f;
 
+	/**
+	 * Safety margin in blocks added around an entity's bounding box for {@link #mayShadeEntity} and
+	 * {@link #isEntityAreaLit}: covers one-tick motion, renderer bounding-box inflation, and degenerate zero-size boxes.
+	 */
+	public static final float ENTITY_CASTER_MARGIN = 2.0f;
+
+	/** Maximum overlapped section count tested by {@link #isEntityAreaLit} before falling back to conservative {@code true}. */
+	private static final long MAX_ENTITY_OCCLUSION_SECTIONS = 64L;
+
 	private static final Logger LOG = LoggerFactory.getLogger("Quicksilver");
 
 	private static final ShadowTerrain INSTANCE = new ShadowTerrain();
@@ -116,6 +125,8 @@ public final class ShadowTerrain {
 	private final LightInitialBuilds initialBuilds = new LightInitialBuilds();
 	/** The cull of casters that cannot shade the view, set before each traversal that uses it (see {@link #build}). */
 	private final CasterCull casters = new CasterCull();
+	/** Whether {@link #casters} was built and is active for the current frame (reset on attach, detach, and each build). */
+	private boolean castersActive;
 	/** The light's shadow occlusion grid and its filter visitor (ADR 0011); inactive until a build turns it on. */
 	private final ShadowOcclusion occlusion = new ShadowOcclusion();
 	/** Set when the occlusion fill threw: the cull stays off for the rest of the set (reset by {@link #attach} and {@link #detach}). */
@@ -179,6 +190,7 @@ public final class ShadowTerrain {
 		this.camera = camera;
 		this.occlusionAllowed = allowOcclusion;
 		this.occlusionFailed = false;
+		this.castersActive = false;
 		this.occlusion.deactivate();
 		this.initialBuilds.reset();
 	}
@@ -214,6 +226,7 @@ public final class ShadowTerrain {
 		this.transform = null;
 		this.regions = null;
 		this.prepared = false;
+		this.castersActive = false;
 		this.occlusionAllowed = false;
 		this.occlusionFailed = false;
 		this.occlusion.deactivate();
@@ -258,16 +271,8 @@ public final class ShadowTerrain {
 			return;
 		}
 		Frustum frustum = new LightFrustum(cam.viewProjection(), LIST_MARGIN);
-		ShadowCamera.Settings settings = cam.settings();
-		if (settings.culling() != ShaderProperties.ShadowCulling.FALSE && settings.fovDegrees() <= 0f) {
-			// The light's view Z axis (row 2 of its rotation) points toward the light. The map-view check
-			// (-Dmcms.shaders.shadowCasterCull=false) turns the cull off so the shadow map can be compared in isolation.
-			Matrix4fc light = cam.modelView();
-			float keep = settings.culling() == ShaderProperties.ShadowCulling.REVERSED ? settings.voxelDistance() : -1f;
-			if (casterCullEnabled()
-				&& this.casters.set(cameraClip, light.m02(), light.m12(), light.m22(), keep)) {
-				frustum = new CasterFrustum(frustum, this.casters);
-			}
+		if (configureCasters(cam, cameraClip)) {
+			frustum = new CasterFrustum(frustum, this.casters);
 		}
 		Viewport viewport = new Viewport(frustum, new Vector3d(cameraX, cameraY, cameraZ));
 		float distance = cam.cullRadius() >= 0f ? Math.min(cam.cullRadius(), searchDistance) : searchDistance;
@@ -293,13 +298,106 @@ public final class ShadowTerrain {
 		this.initialBuilds.end(port);
 	}
 
+	/**
+	 * Configures {@link #casters} for one light list build and updates {@link #castersActive}. Package-private so tests can
+	 * drive the caster gate without a Sodium traversal.
+	 */
+	boolean configureCasters(ShadowCamera cam, Matrix4fc cameraClip) {
+		this.castersActive = false;
+		ShadowCamera.Settings settings = cam.settings();
+		if (settings.culling() != ShaderProperties.ShadowCulling.FALSE && settings.fovDegrees() <= 0f) {
+			// The light's view Z axis (row 2 of its rotation) points toward the light. The map-view check
+			// (-Dmcms.shaders.shadowCasterCull=false) turns the cull off so the shadow map can be compared in isolation.
+			Matrix4fc light = cam.modelView();
+			float keep = settings.culling() == ShaderProperties.ShadowCulling.REVERSED ? settings.voxelDistance() : -1f;
+			if (casterCullEnabled()
+				&& this.casters.set(cameraClip, light.m02(), light.m12(), light.m22(), keep)) {
+				this.castersActive = true;
+				return true;
+			}
+		}
+		return false;
+	}
+
+	/** Whether the caster cull is active from the last terrain build. */
+	public boolean castersActive() {
+		return this.castersActive;
+	}
+
+	/**
+	 * Whether an entity with the given world-space bounding box may cast a shadow into the camera's view. Returns
+	 * {@code true} conservatively when the caster cull is inactive or coordinates are invalid; otherwise tests the box
+	 * inflated by {@link #ENTITY_CASTER_MARGIN} against {@link #casters} (which respects {@code shadow.culling=reversed}
+	 * and its {@code voxelDistance} keep cube).
+	 */
+	public boolean mayShadeEntity(double minX, double minY, double minZ, double maxX, double maxY, double maxZ,
+			double camX, double camY, double camZ) {
+		if (!this.castersActive) {
+			return true;
+		}
+		if (!Double.isFinite(minX) || !Double.isFinite(minY) || !Double.isFinite(minZ)
+			|| !Double.isFinite(maxX) || !Double.isFinite(maxY) || !Double.isFinite(maxZ)
+			|| minX > maxX || minY > maxY || minZ > maxZ) {
+			return true;
+		}
+		return this.casters.mayShade(
+			(float) (minX - camX) - ENTITY_CASTER_MARGIN,
+			(float) (minY - camY) - ENTITY_CASTER_MARGIN,
+			(float) (minZ - camZ) - ENTITY_CASTER_MARGIN,
+			(float) (maxX - camX) + ENTITY_CASTER_MARGIN,
+			(float) (maxY - camY) + ENTITY_CASTER_MARGIN,
+			(float) (maxZ - camZ) + ENTITY_CASTER_MARGIN);
+	}
+
+	/**
+	 * Whether any section overlapped by the given world-space bounding box (inflated by {@link #ENTITY_CASTER_MARGIN}
+	 * on all six faces to match {@link #mayShadeEntity}) is lit by the shadow occlusion grid. Returns {@code true}
+	 * conservatively when occlusion is inactive, coordinates are invalid, or the inflated box spans more than 64
+	 * sections; returns {@code false} only when every overlapped section is unlit.
+	 */
+	public boolean isEntityAreaLit(double minX, double minY, double minZ, double maxX, double maxY, double maxZ) {
+		if (!this.occlusion.active()) {
+			return true;
+		}
+		if (!Double.isFinite(minX) || !Double.isFinite(minY) || !Double.isFinite(minZ)
+			|| !Double.isFinite(maxX) || !Double.isFinite(maxY) || !Double.isFinite(maxZ)
+			|| minX > maxX || minY > maxY || minZ > maxZ) {
+			return true;
+		}
+		int minSx = (int) Math.floor(minX - ENTITY_CASTER_MARGIN) >> 4;
+		int maxSx = (int) Math.floor(maxX + ENTITY_CASTER_MARGIN) >> 4;
+		int minSy = (int) Math.floor(minY - ENTITY_CASTER_MARGIN) >> 4;
+		int maxSy = (int) Math.floor(maxY + ENTITY_CASTER_MARGIN) >> 4;
+		int minSz = (int) Math.floor(minZ - ENTITY_CASTER_MARGIN) >> 4;
+		int maxSz = (int) Math.floor(maxZ + ENTITY_CASTER_MARGIN) >> 4;
+		long spanX = (long) maxSx - minSx + 1L;
+		long spanY = (long) maxSy - minSy + 1L;
+		long spanZ = (long) maxSz - minSz + 1L;
+		if (spanX <= 0L || spanY <= 0L || spanZ <= 0L
+			|| spanX > MAX_ENTITY_OCCLUSION_SECTIONS || spanY > MAX_ENTITY_OCCLUSION_SECTIONS
+			|| spanZ > MAX_ENTITY_OCCLUSION_SECTIONS
+			|| spanX * spanY * spanZ > MAX_ENTITY_OCCLUSION_SECTIONS) {
+			return true;
+		}
+		for (int sx = minSx; sx <= maxSx; sx++) {
+			for (int sz = minSz; sz <= maxSz; sz++) {
+				for (int sy = minSy; sy <= maxSy; sy++) {
+					if (this.occlusion.isLit(sx, sy, sz)) {
+						return true;
+					}
+				}
+			}
+		}
+		return false;
+	}
+
 	/** Whether the occlusion cull is off for the rest of the set after a failed fill (tests and diagnostics). */
 	boolean occlusionFailed() {
 		return this.occlusionFailed;
 	}
 
-	/** Whether the last occlusion build is active (tests and diagnostics). */
-	boolean occlusionActive() {
+	/** Whether the last occlusion build is active. */
+	public boolean occlusionActive() {
 		return this.occlusion.active();
 	}
 

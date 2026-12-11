@@ -74,7 +74,7 @@ abstract class EngineSubmitStagedVertexBufferMixin {
 
 	@Inject(method = "getVertexBuilder", at = @At("HEAD"))
 	private void mcms$builderRequested(StagedVertexBuffer.Draw draw, CallbackInfoReturnable<VertexConsumer> cir) {
-		if (EntityCapture.active()) {
+		if (EntityCapture.capturingStagedBuffer()) {
 			this.mcms$ranges().builderRequested(this.mcms$writeOffset(), draw, EntityCapture.preparingIds());
 		}
 	}
@@ -82,7 +82,7 @@ abstract class EngineSubmitStagedVertexBufferMixin {
 	@Inject(method = "upload", at = @At(value = "INVOKE",
 		target = "Lnet/minecraft/client/renderer/StagedVertexBuffer;finishLastVertexBuilder()V"))
 	private void mcms$lastBuilderFlushed(CallbackInfo ci) {
-		if (EntityCapture.active()) {
+		if (EntityCapture.capturingStagedBuffer()) {
 			this.mcms$uploadedBytes = this.mcms$writeOffset();
 			this.mcms$ranges().lastBuilderFlushed(this.mcms$uploadedBytes);
 		}
@@ -90,24 +90,36 @@ abstract class EngineSubmitStagedVertexBufferMixin {
 
 	@Inject(method = "upload", at = @At("RETURN"))
 	private void mcms$uploaded(CallbackInfo ci) {
-		if (EntityCapture.active() && !this.draws.isEmpty()) {
+		if (EntityCapture.capturingStagedBuffer() && !this.draws.isEmpty()) {
 			EntityCapture.Ranges ranges = this.mcms$ranges();
 			for (int i = 0; i < this.draws.size(); i++) {
 				StagedVertexBuffer.Draw draw = this.draws.get(i);
 				if (draw.isEmpty()) {
 					continue;
 				}
-				int stride = ((EngineSubmitDrawAccessor) (Object) draw).mcms$format().getVertexSize();
+				EngineSubmitDrawAccessor drawAccessor = (EngineSubmitDrawAccessor) (Object) draw;
+				int stride = drawAccessor.mcms$format().getVertexSize();
 				int offset = ((EngineSubmitDrawVertexOffsetAccessor) (Object) draw).mcms$vertexOffset();
-				ranges.addUploadedDraw(draw, stride, offset / stride);
+				int vertexBytes = drawAccessor.mcms$vertexBufferSize();
+				int vertexCount = (vertexBytes >= 0 && vertexBytes % stride == 0) ? vertexBytes / stride : -1;
+				ranges.addUploadedDraw(draw, stride, offset / stride, vertexCount);
 			}
 			int[] defaults = EntityCapture.defaultIds();
-			ranges.resolve(this.mcms$uploadedBytes, defaults);
+			ranges.resolve(this.mcms$uploadedBytes, defaults, EntityCapture.compactVertexIds());
 			// E4-D: the vertex buffer this upload wrote serves the ids its ranges packed (GbufferDelegate.publishVertexIds).
 			GbufferDelegate delegate = GbufferDelegate.active();
 			if (delegate != null && this.currentVertexBuffer != null) {
 				delegate.publishVertexIds(this.currentVertexBuffer, ranges, defaults);
 			}
+		}
+	}
+
+	@Inject(method = "endDraw", at = @At("RETURN"))
+	private void mcms$drawEnded(CallbackInfo ci) {
+		// Not gated on the engine: every upload -> endDraw cycle starts clean so multi-draw buffers never accumulate
+		// stale ranges across draws in one frame.
+		if (mcms$ranges != null) {
+			mcms$ranges.reset();
 		}
 	}
 

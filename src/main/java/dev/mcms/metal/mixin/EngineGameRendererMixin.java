@@ -5,6 +5,7 @@ package dev.mcms.metal.mixin;
 
 import com.mojang.blaze3d.pipeline.RenderTarget;
 import dev.mcms.shaders.runtime.Engine;
+import dev.mcms.shaders.runtime.entities.EntityCapture;
 import net.minecraft.client.Minecraft;
 import net.minecraft.client.renderer.GameRenderer;
 import org.spongepowered.asm.mixin.Final;
@@ -51,6 +52,7 @@ abstract class EngineGameRendererMixin {
 		target = "Lcom/mojang/blaze3d/systems/RenderSystem;getDevice()Lcom/mojang/renderpearl/api/device/GpuDevice;",
 		ordinal = 0))
 	private void mcms$engineFrameStart(CallbackInfo ci) {
+		EntityCapture.endLevelRender();
 		float partialTick = 0f;
 		// The frame's partial tick as the game itself reads it two calls later (GameRenderState.levelRenderState.
 		// worldPartialTicks, public fields; javap 2026-11-13). Guarded: no level renders on menu frames.
@@ -61,8 +63,15 @@ abstract class EngineGameRendererMixin {
 	}
 
 	@Inject(method = "render()V", at = @At(value = "INVOKE",
+		target = "Lnet/minecraft/client/renderer/GameRenderer;renderLevel()V"))
+	private void mcms$engineBeforeLevel(CallbackInfo ci) {
+		EntityCapture.beginLevelRender();
+	}
+
+	@Inject(method = "render()V", at = @At(value = "INVOKE",
 		target = "Lnet/minecraft/client/renderer/GameRenderer;renderLevel()V", shift = At.Shift.AFTER))
 	private void mcms$engineAfterLevel(CallbackInfo ci) {
+		EntityCapture.endLevelRender();
 		Engine.get().afterLevel(this.mainRenderTarget);
 	}
 }

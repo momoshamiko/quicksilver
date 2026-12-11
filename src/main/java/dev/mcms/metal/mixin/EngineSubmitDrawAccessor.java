@@ -9,13 +9,17 @@ import org.spongepowered.asm.mixin.Mixin;
 import org.spongepowered.asm.mixin.gen.Accessor;
 
 /**
- * A draw's vertex format ({@code StagedVertexBuffer$Draw.format}, private final — javap -p against
- * minecraft-merged-deobf-26.3.jar, 2026-11-14; {@code getVertexSize()} is public on the format): the stride that
- * keys the id side buffer and slices the staging bytes into its records.
+ * A draw's vertex format and packed vertex byte size ({@code StagedVertexBuffer$Draw.format}, private final, and
+ * {@code StagedVertexBuffer$Draw.vertexBufferSize}, private int — javap -p against minecraft-merged-deobf-26.3.jar;
+ * {@code getVertexSize()} is public on the format): the stride that keys the id side buffer and the draw's vertex
+ * count ({@code vertexBufferSize / stride}) that bounds compact side buffers.
  */
 @Mixin(StagedVertexBuffer.Draw.class)
 public interface EngineSubmitDrawAccessor {
 
 	@Accessor("format")
 	VertexFormat mcms$format();
+
+	@Accessor("vertexBufferSize")
+	int mcms$vertexBufferSize();
 }

@@ -373,6 +373,37 @@ public final class ProgramEmitter {
 				"the per-vertex id input needs a vertex stage with an attribute layout (not a full-screen or compute"
 					+ " program)");
 		}
+		if (request.perVertexIds() != null && request.perVertexIds().baseMember() != null) {
+			ProgramRequest.PerVertexIds pids = request.perVertexIds();
+			if (pids.defaultsBlock() == null || pids.defaultsMember() == null) {
+				error(Stage.VERTEX, null, List.of(), "per-vertex-ids",
+					"per-vertex id baseMember requires defaultsBlock and defaultsMember");
+			} else {
+				boolean foundBlock = false;
+				for (UniformBlock ub : request.uniforms().blocks()) {
+					if (ub.name().equals(pids.defaultsBlock())) {
+						foundBlock = true;
+						boolean hasBase = false;
+						for (UniformField f : ub.fields()) {
+							if (f.name().equals(pids.baseMember())) {
+								hasBase = true;
+								break;
+							}
+						}
+						if (!hasBase) {
+							error(Stage.VERTEX, null, List.of(), "per-vertex-ids",
+								"uniform block '" + ub.name() + "' has no member '" + pids.baseMember() + "'");
+						}
+						break;
+					}
+				}
+				if (!foundBlock) {
+					error(Stage.VERTEX, null, List.of(), "per-vertex-ids",
+						"uniform block '" + pids.defaultsBlock() + "' not found for per-vertex id baseMember '"
+							+ pids.baseMember() + "'");
+				}
+			}
+		}
 		if (request.perVertexIds() != null && vs != null && !failed()) {
 			for (String idName : StageEmitter.PER_VERTEX_ID_UNIFORMS) {
 				GlslType vertexType = vs.perVertexIdType(idName);

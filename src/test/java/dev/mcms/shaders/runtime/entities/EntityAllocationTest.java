@@ -80,6 +80,47 @@ class EntityAllocationTest {
 		assertTrue(after - before < 1024, "allocated " + (after - before) + " bytes over 200 frames");
 	}
 
+	@Test
+	void compactRangeBookkeepingAllocatesNothingAfterTheWarmUpFrames() {
+		ThreadMXBean bean = (ThreadMXBean) ManagementFactory.getThreadMXBean();
+		assumeTrue(bean.isThreadAllocatedMemorySupported() && bean.isThreadAllocatedMemoryEnabled());
+		long thread = Thread.currentThread().threadId();
+		Object entitiesA = new Object(), entitiesB = new Object(), uniformDraw = new Object(), defaultDraw = new Object();
+		EntityCapture.Ranges ranges = new EntityCapture.Ranges();
+		for (int frame = 0; frame < 3; frame++) {
+			runCompactFrame(ranges, entitiesA, entitiesB, uniformDraw, defaultDraw);
+		}
+		long before = bean.getThreadAllocatedBytes(thread);
+		for (int frame = 0; frame < 200; frame++) {
+			runCompactFrame(ranges, entitiesA, entitiesB, uniformDraw, defaultDraw);
+		}
+		long after = bean.getThreadAllocatedBytes(thread);
+		EntityVertexIds mixed = ranges.sideBuffer(36);
+		assertEquals(100, mixed.baseVertex());
+		assertEquals(4, mixed.vertexCount());
+		assertArrayEquals(ENTITY_IDS, EntityVertexIds.idAt(mixed.bytes(), 0));
+		assertArrayEquals(PARTICLE_IDS, EntityVertexIds.idAt(mixed.bytes(), 2));
+		EntityVertexIds uni = ranges.sideBuffer(28);
+		assertTrue(uni.isUniform());
+		assertTrue(after - before < 1024, "allocated " + (after - before) + " bytes over 200 compact frames");
+	}
+
+	private static void runCompactFrame(EntityCapture.Ranges ranges, Object entitiesA, Object entitiesB,
+			Object uniformDraw, Object defaultDraw) {
+		ranges.reset();
+		ranges.builderRequested(0, defaultDraw, DEFAULTS);
+		ranges.builderRequested(48, uniformDraw, ENTITY_IDS);
+		ranges.builderRequested(104, entitiesA, ENTITY_IDS);
+		ranges.builderRequested(176, entitiesB, PARTICLE_IDS);
+		ranges.lastBuilderFlushed(248);
+		ranges.addUploadedDraw(defaultDraw, 16, 0, 3);
+		ranges.addUploadedDraw(uniformDraw, 28, 2, 2);
+		ranges.addUploadedDraw(entitiesA, 36, 100, 2);
+		ranges.addUploadedDraw(entitiesB, 36, 102, 2);
+		ranges.resolve(4_000_000L, DEFAULTS, true);
+		ranges.sideBuffer(36).directBytes();
+	}
+
 	/**
 	 * One frame: an entity draw (two vertices of stride 36 from its base vertex 0) then a particle draw (one vertex of
 	 * stride 28, packed at base vertex 3, the draw's start rounded up to its own stride).

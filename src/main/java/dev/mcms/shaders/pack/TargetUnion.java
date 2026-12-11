@@ -68,10 +68,12 @@ public record TargetUnion(
 
 	/**
 	 * The shadow constants of the docs all start with {@code shadow} or {@code generateShadow}; {@code voxelDistance} shapes
-	 * the shadow pass's culling too (the voxelDistance page: the area {@code shadow.culling=reversed} keeps).
+	 * the shadow pass's culling too (the voxelDistance page: the area {@code shadow.culling=reversed} keeps), and
+	 * {@code entityShadowDistanceMul} scales entity and block-entity shadow distance relative to terrain shadow distance.
 	 */
 	static boolean isShadowConstant(String name) {
-		return name.startsWith("shadow") || name.startsWith("generateShadow") || name.equals("voxelDistance");
+		return name.startsWith("shadow") || name.startsWith("generateShadow") || name.equals("voxelDistance")
+			|| name.equals("entityShadowDistanceMul");
 	}
 
 	/** Collects the first value of each setting and the conflicts with later values. */

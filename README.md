@@ -17,7 +17,7 @@ that release asset, and its `SHA256SUMS` gives the jar's hash (the packed `nativ
 
 Names: the public name is Quicksilver (chosen 2026-10-16). Players see it as the mod id `quicksilver`, the shown
 name "Quicksilver", the jar `quicksilver-<version>.jar`, the driver string in the game's log ("Using graphics backend Metal,
-using drivers: Metal (Quicksilver 0.2.8, from mcopt 0.3.0-alpha.2)") and the MSL cache folder `<game dir>/quicksilver/`.
+using drivers: Quicksilver 0.2.9 (from mcopt 0.3.0-alpha.2)") and the MSL cache folder `<game dir>/quicksilver/`.
 The project's internal name stays where players choose nothing: this folder, the package `dev.mcms.metal`, the
 `-Dmcms.metal.*` properties, the mixin config `mcms-metal.mixins.json`, the native library `libmcmsmetal.dylib`, and the
 `mcms-metal` tag at the start of the backend's log lines and error messages (bench scripts such as `bench/soak_check.py`
@@ -41,7 +41,7 @@ Needs macOS on Apple silicon, JDK 25 and Xcode's command line tools (`clang`):
 
 In the development repository: `cd mod/mcms-metal && JAVA_HOME=$PWD/../../.tools/jdk-25/Contents/Home ./gradlew build`.
 Gradle fetches the mixin targets (Sodium 0.9.3, Distant Horizons 3.3.4) from Modrinth's Maven by version id; they
-are compile-only and do not ship in the jar. The jar (`build/libs/quicksilver-0.2.8.jar`) packs `natives/libmcmsmetal.dylib`
+are compile-only and do not ship in the jar. The jar (`build/libs/quicksilver-0.2.9.jar`) packs `natives/libmcmsmetal.dylib`
 (built by `clang` from `src/main/native/mcmetal.m` and `mcshaders.m`), `LICENSE` and `NOTICE`.
 
 ## Settings
@@ -184,16 +184,16 @@ reads that name, and `SodiumSingleOwnerArenaMixin` (`deleteSingleOwner` of a ded
 its pixels. Sodium's own files are not changed. The same Sodium code runs on every backend, so the leak is not Metal's
 [inference: measured on Metal only].
 
-Distant Horizons (RIL-483, applied only when DH is loaded; verified on DH 3.3.4 and 3.4.0 for 26.3): DH's
+Distant Horizons (RIL-483, applied only when DH is loaded; verified on DH 3.3.4, 3.4.0 and 3.4.1 for 26.3): DH's
 `MinecraftRenderWrapper.getMcRenderingApi()` answers VULKAN only for the backend name "Vulkan" and OPEN_GL for every
-other name (3.4.0 checks "OpenGL" first, then "Vulkan"). On Metal, DH's light-map mixin then casts the light map's
+other name (3.4.x checks "OpenGL" first, then "Vulkan"). On Metal, DH's light-map mixin then casts the light map's
 texture to the OpenGL backend's `GlTexture` and throws (`results/2026-10-14-pack-on-metal`, run 1).
 `DistantHorizonsRenderApiMixin` makes the name "Metal" match only the "Vulkan" check — never "OpenGL" — so DH hands the
 light map over as a renderpearl `GpuTexture` and draws with its Blaze3D engine (the default on 26.3) through
 renderpearl. On Metal its far terrain looks as it does on Vulkan, without shaders and with Complementary's DH programs
 (then through Vitrail, `results/2026-10-14-dh-metal`, and now through Quicksilver's engine). DH's OpenGL engine still
 cannot run on Metal; DH refuses it at startup, as it does on Vulkan. The render-API mixin applies across DH releases;
-the terrain and shader-engine mixins target DH 3.3.4 and 3.4.0.
+the terrain and shader-engine mixins target DH 3.3.4, 3.4.0 and 3.4.1.
 
 ## Provenance
 

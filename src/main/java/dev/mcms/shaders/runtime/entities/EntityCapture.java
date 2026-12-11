@@ -3,6 +3,7 @@ package dev.mcms.shaders.runtime.entities;
 
 import dev.mcms.shaders.pack.PackModel;
 import dev.mcms.shaders.runtime.Engine;
+import dev.mcms.shaders.runtime.gbuffers.GbufferDelegate;
 import java.util.Arrays;
 import java.util.LinkedHashMap;
 import java.util.Map;
@@ -97,6 +98,13 @@ public final class EntityCapture {
 	private static @Nullable Object preparing;
 	/** The block entity whose renderer is submitting (set by the dispatcher bracket). */
 	private static @Nullable BlockEntityRenderState blockEntityContext;
+	/** True while {@code GameRenderer.renderLevel} is executing (GUI uploads outside it need no side buffers). */
+	private static boolean inLevelRender;
+	/** Compact side buffers and level-window gating; {@code -Dmcms.shaders.compactVertexIds=false} restores legacy mode. */
+	private static final boolean COMPACT_VERTEX_IDS = !"false".equalsIgnoreCase(
+		System.getProperty("mcms.shaders.compactVertexIds", "true"));
+	/** Package-private test override for {@link #compactVertexIds()}; null uses {@link #COMPACT_VERTEX_IDS}. */
+	private static @Nullable Boolean compactOverride;
 
 	private EntityCapture() {
 	}
@@ -104,6 +112,41 @@ public final class EntityCapture {
 	/** True while a set is active; every hook checks this first and stays inert otherwise. */
 	public static boolean active() {
 		return Engine.get().state() == Engine.State.ACTIVE && Engine.get().model() != null;
+	}
+
+	/** Marks the start of {@code GameRenderer.renderLevel}. */
+	public static void beginLevelRender() {
+		inLevelRender = true;
+	}
+
+	/** Marks the end of {@code GameRenderer.renderLevel}. */
+	public static void endLevelRender() {
+		inLevelRender = false;
+	}
+
+	/** True while {@code GameRenderer.renderLevel} is executing. */
+	public static boolean inLevelRender() {
+		return inLevelRender;
+	}
+
+	/** Whether compact per-vertex id side buffers and level-window gating are enabled (default true). */
+	public static boolean compactVertexIds() {
+		Boolean override = compactOverride;
+		return override != null ? override : COMPACT_VERTEX_IDS;
+	}
+
+	/** Package-private test override for {@link #compactVertexIds()}; null restores the system property value. */
+	static void setCompactVertexIdsForTest(@Nullable Boolean enabled) {
+		compactOverride = enabled;
+	}
+
+	/**
+	 * True while a staged vertex buffer should record ranges and publish per-vertex id side buffers: a shader set is
+	 * active, at least one pack program reads per-vertex ids, and (in compact mode) {@code GameRenderer.renderLevel}
+	 * is executing.
+	 */
+	public static boolean capturingStagedBuffer() {
+		return active() && GbufferDelegate.activeReadsVertexIds() && (!compactVertexIds() || inLevelRender());
 	}
 
 	/**
@@ -449,6 +492,7 @@ public final class EntityCapture {
 	 * of the frame reset, and the brackets close.
 	 */
 	public static void frameEnded() {
+		inLevelRender = false;
 		pendingSet = false;
 		preparing = null;
 		blockEntityContext = null;
@@ -487,7 +531,26 @@ public final class EntityCapture {
 		private Object[] uploadDraws = new Object[16];
 		private int[] uploadStrides = new int[16];
 		private int[] uploadBases = new int[16];
+		private int[] uploadVertexCounts = new int[16];
+		private int[] uploadStrideIndex = new int[16];
 		private long[] packedBytes = new long[16];
+
+		// Per-distinct-stride scratch arrays for resolve() (reused across frames, zero allocation once warm).
+		private int strideCount;
+		private int[] sStride = new int[8];
+		private int[] sMinVertex = new int[8];
+		private int[] sMaxEndVertex = new int[8];
+		private long[] sTotalUploaded = new long[8];
+		private long[] sTotalClaimed = new long[8];
+		private boolean[] sAllCountsKnown = new boolean[8];
+		private boolean[] sHasInvalidRange = new boolean[8];
+		private boolean[] sAllDefault = new boolean[8];
+		private boolean[] sHasFirst = new boolean[8];
+		private boolean[] sUniform = new boolean[8];
+		private int[] sUniformE = new int[8];
+		private int[] sUniformB = new int[8];
+		private int[] sUniformI = new int[8];
+		private @Nullable EntityVertexIds[] sTarget = new EntityVertexIds[8];
 
 		private EntityVertexIds[] pool = new EntityVertexIds[4];
 		private int poolUsed;
@@ -540,30 +603,88 @@ public final class EntityCapture {
 		/**
 		 * One non-empty draw the upload packed: its stride and its {@code vertexOffset / stride} (javap:
 		 * {@code upload()} bytecode 79-93 assigns {@code vertexOffset = Mth.roundToward(running, stride)}). Called in
-		 * the draws' order.
+		 * the draws' order; delegates with unknown vertex count ({@code -1}).
 		 */
 		public void addUploadedDraw(Object draw, int stride, int baseVertex) {
+			addUploadedDraw(draw, stride, baseVertex, -1);
+		}
+
+		/**
+		 * One non-empty draw the upload packed: its stride, its {@code vertexOffset / stride}, and its vertex count
+		 * ({@code vertexBufferSize / stride}, or {@code -1} when unknown). Called in the draws' order.
+		 */
+		public void addUploadedDraw(Object draw, int stride, int baseVertex, int vertexCount) {
 			int slot = uploadCount;
 			if (slot == uploadDraws.length) {
-				uploadDraws = Arrays.copyOf(uploadDraws, slot * 2);
-				uploadStrides = Arrays.copyOf(uploadStrides, slot * 2);
-				uploadBases = Arrays.copyOf(uploadBases, slot * 2);
-				packedBytes = Arrays.copyOf(packedBytes, slot * 2);
+				int grown = slot * 2;
+				uploadDraws = Arrays.copyOf(uploadDraws, grown);
+				uploadStrides = Arrays.copyOf(uploadStrides, grown);
+				uploadBases = Arrays.copyOf(uploadBases, grown);
+				uploadVertexCounts = Arrays.copyOf(uploadVertexCounts, grown);
+				uploadStrideIndex = Arrays.copyOf(uploadStrideIndex, grown);
+				packedBytes = Arrays.copyOf(packedBytes, grown);
 			}
 			uploadDraws[slot] = draw;
 			uploadStrides[slot] = stride;
 			uploadBases[slot] = baseVertex;
+			uploadVertexCounts[slot] = vertexCount;
 			packedBytes[slot] = 0;
 			uploadSlots.put(draw, slot);
 			uploadCount++;
 		}
 
 		/**
-		 * Writes every range into its stride's side buffer, once the uploaded draws are known. {@code defaults} are the
-		 * ids of vertices no range claims; {@code totalBytes} is the staging size the upload read.
+		 * Writes every range into its stride's side buffer in legacy full-range mode, once the uploaded draws are
+		 * known. {@code defaults} are the ids of vertices no range claims; {@code totalBytes} is the staging size the
+		 * upload read.
 		 */
 		public void resolve(long totalBytes, int[] defaults) {
+			resolve(totalBytes, defaults, false);
+		}
+
+		/**
+		 * Resolves every range into its stride's side buffer once the uploaded draws are known. When {@code compact}
+		 * is true:
+		 * <ul>
+		 * <li>strides whose claimed vertices all match {@code defaults} are omitted completely;</li>
+		 * <li>strides whose every uploaded vertex is validly covered by a single non-default triple become uniform
+		 * entries with zero side-buffer bytes;</li>
+		 * <li>mixed strides pack only the tight window {@code [minVertex, maxEndVertex)} directly into native memory.</li>
+		 * </ul>
+		 */
+		public void resolve(long totalBytes, int[] defaults, boolean compact) {
 			poolUsed = 0;
+			strideCount = 0;
+			if (count == 0 || uploadCount == 0) {
+				return;
+			}
+			int defE = defaults[0];
+			int defB = defaults[1];
+			int defI = defaults[2];
+
+			for (int u = 0; u < uploadCount; u++) {
+				int stride = uploadStrides[u];
+				int s = findOrAddStride(stride);
+				uploadStrideIndex[u] = s;
+				int base = uploadBases[u];
+				int vc = uploadVertexCounts[u];
+				if (base < sMinVertex[s]) {
+					sMinVertex[s] = base;
+				}
+				if (vc >= 0) {
+					int end = base + vc;
+					if (end > sMaxEndVertex[s]) {
+						sMaxEndVertex[s] = end;
+					}
+					sTotalUploaded[s] += vc;
+				} else {
+					if (base > sMaxEndVertex[s]) {
+						sMaxEndVertex[s] = base;
+					}
+					sAllCountsKnown[s] = false;
+				}
+			}
+
 			Arrays.fill(packedBytes, 0, uploadCount, 0L);
 			for (int r = 0; r < count; r++) {
 				int at = uploadSlots.get(draws[r], -1);
@@ -571,29 +692,149 @@ public final class EntityCapture {
 					continue; // the draw was empty at upload: its bytes are not in the packed buffer
 				}
 				int stride = uploadStrides[at];
+				int s = uploadStrideIndex[at];
 				long length = tos[r] - froms[r];
 				if (length % stride != 0) {
+					sHasInvalidRange[s] = true;
 					continue; // a range the upload cannot address keeps the defaults
 				}
-				EntityVertexIds buffer = bufferFor(stride, defaults);
+				int vertices = (int) (length / stride);
+				int drawPackedBefore = (int) (packedBytes[at] / stride);
+				int rangeStart = uploadBases[at] + drawPackedBefore;
+				int rangeEnd = rangeStart + vertices;
+				packedBytes[at] += length;
+
+				int drawVc = uploadVertexCounts[at];
+				if (drawVc >= 0 && drawPackedBefore + vertices > drawVc) {
+					sHasInvalidRange[s] = true;
+				}
+				if (rangeStart < sMinVertex[s]) {
+					sMinVertex[s] = rangeStart;
+				}
+				if (rangeEnd > sMaxEndVertex[s]) {
+					sMaxEndVertex[s] = rangeEnd;
+				}
+				sTotalClaimed[s] += vertices;
+
+				int e = entityIds[r];
+				int b = blockEntityIds[r];
+				int i = itemIds[r];
+				if (e != defE || b != defB || i != defI) {
+					sAllDefault[s] = false;
+				}
+				if (!sHasFirst[s]) {
+					sHasFirst[s] = true;
+					sUniformE[s] = e;
+					sUniformB[s] = b;
+					sUniformI[s] = i;
+				} else if (sUniform[s] && (e != sUniformE[s] || b != sUniformB[s] || i != sUniformI[s])) {
+					sUniform[s] = false;
+				}
+			}
+
+			boolean anyMixed = false;
+			for (int s = 0; s < strideCount; s++) {
+				if (!sHasFirst[s]) {
+					continue;
+				}
+				int stride = sStride[s];
+				if (compact) {
+					if (sAllDefault[s]) {
+						continue;
+					}
+					if (!sHasInvalidRange[s] && sAllCountsKnown[s] && sUniform[s]
+							&& sTotalUploaded[s] > 0 && sTotalClaimed[s] == sTotalUploaded[s]) {
+						EntityVertexIds buffer = allocateFromPool(stride, defaults);
+						buffer.setUniform(sUniformE[s], sUniformB[s], sUniformI[s]);
+						continue;
+					}
+					int minV = sMinVertex[s];
+					int maxEnd = sMaxEndVertex[s];
+					if (!sAllCountsKnown[s]) {
+						maxEnd = Math.max(maxEnd, (int) ((totalBytes + stride - 1) / stride));
+					}
+					int vertexCount = Math.max(0, maxEnd - minV);
+					EntityVertexIds buffer = allocateFromPool(stride, defaults);
+					buffer.beginPacked(minV, vertexCount);
+					sTarget[s] = buffer;
+					anyMixed = true;
+				} else {
+					int maxEnd = Math.max(sMaxEndVertex[s], (int) ((totalBytes + stride - 1) / stride));
+					EntityVertexIds buffer = allocateFromPool(stride, defaults);
+					buffer.beginPacked(0, maxEnd);
+					sTarget[s] = buffer;
+					anyMixed = true;
+				}
+			}
+
+			if (!anyMixed) {
+				return;
+			}
+			Arrays.fill(packedBytes, 0, uploadCount, 0L);
+			for (int r = 0; r < count; r++) {
+				int at = uploadSlots.get(draws[r], -1);
+				if (at < 0) {
+					continue;
+				}
+				int s = uploadStrideIndex[at];
+				EntityVertexIds buffer = sTarget[s];
+				if (buffer == null) {
+					continue;
+				}
+				int stride = uploadStrides[at];
+				long length = tos[r] - froms[r];
+				if (length % stride != 0) {
+					continue;
+				}
 				int base = uploadBases[at] + (int) (packedBytes[at] / stride);
 				int vertices = (int) (length / stride);
-				for (int v = 0; v < vertices; v++) {
-					buffer.vertex(base + v, entityIds[r], blockEntityIds[r], itemIds[r]);
-				}
+				buffer.fillRange(base - buffer.baseVertex(), vertices, entityIds[r], blockEntityIds[r], itemIds[r]);
 				packedBytes[at] += length;
-			}
-			for (int b = 0; b < poolUsed; b++) {
-				pool[b].build(totalBytes);
 			}
 		}
 
-		private EntityVertexIds bufferFor(int stride, int[] defaults) {
-			for (int b = 0; b < poolUsed; b++) {
-				if (pool[b].stride() == stride) {
-					return pool[b];
+		private int findOrAddStride(int stride) {
+			for (int s = 0; s < strideCount; s++) {
+				if (sStride[s] == stride) {
+					return s;
 				}
 			}
+			if (strideCount == sStride.length) {
+				int grown = strideCount * 2;
+				sStride = Arrays.copyOf(sStride, grown);
+				sMinVertex = Arrays.copyOf(sMinVertex, grown);
+				sMaxEndVertex = Arrays.copyOf(sMaxEndVertex, grown);
+				sTotalUploaded = Arrays.copyOf(sTotalUploaded, grown);
+				sTotalClaimed = Arrays.copyOf(sTotalClaimed, grown);
+				sAllCountsKnown = Arrays.copyOf(sAllCountsKnown, grown);
+				sHasInvalidRange = Arrays.copyOf(sHasInvalidRange, grown);
+				sAllDefault = Arrays.copyOf(sAllDefault, grown);
+				sHasFirst = Arrays.copyOf(sHasFirst, grown);
+				sUniform = Arrays.copyOf(sUniform, grown);
+				sUniformE = Arrays.copyOf(sUniformE, grown);
+				sUniformB = Arrays.copyOf(sUniformB, grown);
+				sUniformI = Arrays.copyOf(sUniformI, grown);
+				sTarget = Arrays.copyOf(sTarget, grown);
+			}
+			int s = strideCount++;
+			sStride[s] = stride;
+			sMinVertex[s] = Integer.MAX_VALUE;
+			sMaxEndVertex[s] = 0;
+			sTotalUploaded[s] = 0L;
+			sTotalClaimed[s] = 0L;
+			sAllCountsKnown[s] = true;
+			sHasInvalidRange[s] = false;
+			sAllDefault[s] = true;
+			sHasFirst[s] = false;
+			sUniform[s] = true;
+			sUniformE[s] = 0;
+			sUniformB[s] = 0;
+			sUniformI[s] = 0;
+			sTarget[s] = null;
+			return s;
+		}
+
+		private EntityVertexIds allocateFromPool(int stride, int[] defaults) {
 			if (poolUsed == pool.length) {
 				pool = Arrays.copyOf(pool, poolUsed * 2);
 			}
@@ -633,15 +874,25 @@ public final class EntityCapture {
 		}
 
 		/**
-		 * The staging buffer's frame ended ({@code StagedVertexBuffer.endFrame}): the ranges and the upload registry
-		 * reset, so a reused buffer starts empty.
+		 * The staging buffer's draw or frame ended ({@code StagedVertexBuffer.endDraw} / {@code endFrame}): the ranges
+		 * and the upload registry reset, so a reused buffer starts empty.
 		 */
 		public void reset() {
-			count = 0;
+			if (count > 0) {
+				Arrays.fill(draws, 0, count, null);
+				count = 0;
+			}
 			openFrom = -1;
 			openDraw = null;
 			uploadSlots.clear();
-			uploadCount = 0;
+			if (uploadCount > 0) {
+				Arrays.fill(uploadDraws, 0, uploadCount, null);
+				uploadCount = 0;
+			}
+			if (strideCount > 0) {
+				Arrays.fill(sTarget, 0, strideCount, null);
+				strideCount = 0;
+			}
 			poolUsed = 0;
 		}
 

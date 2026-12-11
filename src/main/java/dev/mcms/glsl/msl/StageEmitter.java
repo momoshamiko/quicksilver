@@ -1357,12 +1357,19 @@ final class StageEmitter {
 		if (!members.containsKey(member(name))) {
 			members.put(member(name), declare(type, member(name)));
 		}
-		// A draw with no records reads record 0 of the defaults buffer (ProgramRequest.PerVertexIds).
+		// A draw with no records (or a uniform inline record) reads record 0; a compact mixed side buffer shifts by baseMember.
 		String index = "qs_vid";
 		String flagBlock = perVertexFlagBlock();
 		if (flagBlock != null) {
-			index = "((*" + blocks.get(flagBlock).pointer() + ")." + member(request.perVertexIds().defaultsMember())
-				+ " != 0 ? 0u : qs_vid)";
+			String ptr = blocks.get(flagBlock).pointer();
+			ProgramRequest.PerVertexIds ids = request.perVertexIds();
+			String baseMember = ids.baseMember();
+			if (baseMember != null) {
+				index = "((*" + ptr + ")." + member(ids.defaultsMember())
+					+ " != 0 ? 0u : (qs_vid - uint((*" + ptr + ")." + member(baseMember) + ")))";
+			} else {
+				index = "((*" + ptr + ")." + member(ids.defaultsMember()) + " != 0 ? 0u : qs_vid)";
+			}
 		}
 		String read = "qs_ids[" + index + "].qs_" + name;
 		if (!(type instanceof ScalarType scalar && scalar.kind() == ScalarKind.INT)) {

@@ -48,21 +48,76 @@ public final class ShadowEntitySelection {
 	 * @param cullRadius the render-distance cull in blocks, or a negative value for none ({@link ShadowCamera#cullRadius})
 	 */
 	public static boolean keep(Facts facts, boolean entities, boolean player, double cullRadius) {
-		if (!(facts.inLightFrustum() || facts.carriesPlayer())) {
+		return keep(facts.inLightFrustum(), facts.carriesPlayer(), facts.isCameraEntity(), facts.isLocalPlayer(),
+			facts.distanceSquared(), entities, player, cullRadius);
+	}
+
+	/**
+	 * Zero-allocation primitive overload of {@link #keep(Facts, boolean, boolean, double)}.
+	 */
+	public static boolean keep(boolean inLightFrustum, boolean carriesPlayer, boolean isCameraEntity,
+			boolean isLocalPlayer, double distanceSquared, boolean entities, boolean player, double cullRadius) {
+		if (!(inLightFrustum || carriesPlayer)) {
 			return false;
 		}
-		if (cullRadius >= 0 && facts.distanceSquared() > cullRadius * cullRadius) {
+		if (cullRadius >= 0.0 && distanceSquared > cullRadius * cullRadius) {
 			return false;
 		}
-		if (facts.isLocalPlayer() && !facts.isCameraEntity()) {
+		if (isLocalPlayer && !isCameraEntity) {
 			return false;
 		}
 		// The Ordering page: shadowPlayer is forced on while shadowEntities is on.
 		boolean playerOn = entities || player;
-		if (facts.isLocalPlayer() || facts.carriesPlayer()) {
+		if (isLocalPlayer || carriesPlayer) {
 			return playerOn;  // the player's own body (asleep, detached or not), and the vehicle or mount it rides
 		}
 		return entities;
+	}
+
+	/**
+	 * The active distance-cull radius for one entity: the local player and any vehicle or mount carrying the player stay
+	 * exempt from {@code entityShadowDistanceMul} shrink (using {@code terrainCullRadius} instead), so a small or zero
+	 * {@code entityShadowDistanceMul} never drops the player's own shadow while {@code shadowPlayer} keeps it.
+	 */
+	public static double activeCullRadius(boolean isLocalPlayer, boolean carriesPlayer, double terrainCullRadius,
+			double entityCullRadius) {
+		return (isLocalPlayer || carriesPlayer) ? terrainCullRadius : entityCullRadius;
+	}
+
+	/**
+	 * Squared Euclidean distance from {@code (x, y, z)} to the closest point on or inside the axis-aligned box
+	 * {@code [minX, maxX] x [minY, maxY] x [minZ, maxZ]}. Returns {@code 0.0} when the point lies inside or on the box, or
+	 * conservatively when the box is inverted or non-finite.
+	 */
+	public static double aabbDistanceSquared(double minX, double minY, double minZ, double maxX, double maxY,
+			double maxZ, double x, double y, double z) {
+		if (!Double.isFinite(minX) || !Double.isFinite(minY) || !Double.isFinite(minZ)
+			|| !Double.isFinite(maxX) || !Double.isFinite(maxY) || !Double.isFinite(maxZ)
+			|| !Double.isFinite(x) || !Double.isFinite(y) || !Double.isFinite(z)
+			|| minX > maxX || minY > maxY || minZ > maxZ) {
+			return 0.0;
+		}
+		double dx = x < minX ? minX - x : (x > maxX ? x - maxX : 0.0);
+		double dy = y < minY ? minY - y : (y > maxY ? y - maxY : 0.0);
+		double dz = z < minZ ? minZ - z : (z > maxZ ? z - maxZ : 0.0);
+		return dx * dx + dy * dy + dz * dz;
+	}
+
+	/**
+	 * Whether an entity at {@code centerDistSq} (closest AABB point {@code aabbDistSq}) lies within {@code cullRadius}.
+	 * A negative radius disables distance culling (always {@code true}); zero disables non-player entity shadows
+	 * (always {@code false}); a positive radius keeps the entity whenever either its center or closest AABB point is within
+	 * {@code cullRadius}.
+	 */
+	public static boolean withinDistance(double centerDistSq, double aabbDistSq, double cullRadius) {
+		if (cullRadius < 0.0) {
+			return true;
+		}
+		if (cullRadius == 0.0) {
+			return false;
+		}
+		double limitSq = cullRadius * cullRadius;
+		return centerDistSq <= limitSq || aabbDistSq <= limitSq;
 	}
 
 	/**
