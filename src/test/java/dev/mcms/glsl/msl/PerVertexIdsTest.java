@@ -8,6 +8,8 @@ import dev.mcms.glsl.Translator;
 import dev.mcms.glsl.msl.ProgramRequest.ColorTarget;
 import dev.mcms.glsl.msl.ProgramRequest.PerVertexIds;
 import dev.mcms.glsl.msl.ProgramRequest.StageSource;
+import dev.mcms.glsl.msl.ProgramRequest.UniformBlock;
+import dev.mcms.glsl.msl.ProgramRequest.UniformField;
 import dev.mcms.glsl.msl.ProgramRequest.UniformSchema;
 import dev.mcms.glsl.msl.ProgramRequest.VertexAttribute;
 import dev.mcms.glsl.msl.ProgramRequest.VertexLayout;
@@ -120,5 +122,81 @@ class PerVertexIdsTest {
 		assertFalse(t.ok());
 		assertTrue(t.diagnostics().stream().anyMatch(d -> d.code().equals("per-vertex-ids")),
 			t.diagnostics().toString());
+	}
+
+	@Test
+	void baseMemberSubtractsBaseFromVertexIdAndPullsDrawBlockIntoVertexStage() {
+		String fs = "#version 330\nuniform int entityId;\nout vec4 c;\nvoid main() { c = vec4(float(entityId)); }";
+		List<SourceLine> vl = IntStream.rangeClosed(1, VS.split("\n", -1).length).mapToObj(i -> new SourceLine("vs", i))
+			.toList();
+		List<SourceLine> fl = IntStream.rangeClosed(1, fs.split("\n", -1).length).mapToObj(i -> new SourceLine("fs", i))
+			.toList();
+		UniformSchema schema = new UniformSchema(List.of(new UniformBlock("QsDraw", 25, List.of(
+			new UniformField("qsIdsDefault", "int", 0),
+			new UniformField("qsIdsBase", "int", 4)))));
+		ProgramTranslation compact = Translator.translate(new ProgramRequest("ids_compact",
+			ProgramRequest.Family.GBUFFERS,
+			List.of(new StageSource(Stage.VERTEX, VS, vl), new StageSource(Stage.FRAGMENT, fs, fl)),
+			VertexLayout.of(new VertexAttribute(ProgramRequest.Semantic.POSITION, "float3", 0, 0)),
+			List.of(new ColorTarget(0, 0, 4)), List.of(), List.of(), List.of(), schema, null, false,
+			new PerVertexIds(SLOT, "QsDraw", "qsIdsDefault", "qsIdsBase")));
+		assertTrue(compact.ok(), compact.diagnostics().toString());
+		assertTrue(compact.msl().contains(
+			"u_entityId = qs_ids[((*blk_QsDraw).u_qsIdsDefault != 0 ? 0u : (qs_vid - uint((*blk_QsDraw).u_qsIdsBase)))].qs_entityId;"),
+			compact.msl());
+		assertTrue(compact.msl().contains("constant u_QsDraw *arg_blk_QsDraw [[buffer(25)]]"), compact.msl());
+
+		// Three-arg backward compatibility (baseMember == null) keeps exact existing MSL expression.
+		ProgramTranslation legacy = Translator.translate(new ProgramRequest("ids_legacy",
+			ProgramRequest.Family.GBUFFERS,
+			List.of(new StageSource(Stage.VERTEX, VS, vl), new StageSource(Stage.FRAGMENT, fs, fl)),
+			VertexLayout.of(new VertexAttribute(ProgramRequest.Semantic.POSITION, "float3", 0, 0)),
+			List.of(new ColorTarget(0, 0, 4)), List.of(), List.of(), List.of(), schema, null, false,
+			new PerVertexIds(SLOT, "QsDraw", "qsIdsDefault")));
+		assertTrue(legacy.ok(), legacy.diagnostics().toString());
+		assertTrue(legacy.msl().contains("u_entityId = qs_ids[((*blk_QsDraw).u_qsIdsDefault != 0 ? 0u : qs_vid)].qs_entityId;"),
+			legacy.msl());
+		assertFalse(legacy.msl().contains("qs_vid - uint("), legacy.msl());
+	}
+
+	@Test
+	void missingBaseMemberOrDefaultsBlockIsReported() {
+		String fs = "#version 330\nuniform int entityId;\nout vec4 c;\nvoid main() { c = vec4(float(entityId)); }";
+		List<SourceLine> vl = IntStream.rangeClosed(1, VS.split("\n", -1).length).mapToObj(i -> new SourceLine("vs", i))
+			.toList();
+		List<SourceLine> fl = IntStream.rangeClosed(1, fs.split("\n", -1).length).mapToObj(i -> new SourceLine("fs", i))
+			.toList();
+		UniformSchema noBase = new UniformSchema(List.of(new UniformBlock("QsDraw", 25, List.of(
+			new UniformField("qsIdsDefault", "int", 0)))));
+		ProgramTranslation missingField = Translator.translate(new ProgramRequest("missing_base",
+			ProgramRequest.Family.GBUFFERS,
+			List.of(new StageSource(Stage.VERTEX, VS, vl), new StageSource(Stage.FRAGMENT, fs, fl)),
+			VertexLayout.of(new VertexAttribute(ProgramRequest.Semantic.POSITION, "float3", 0, 0)),
+			List.of(new ColorTarget(0, 0, 4)), List.of(), List.of(), List.of(), noBase, null, false,
+			new PerVertexIds(SLOT, "QsDraw", "qsIdsDefault", "qsIdsBase")));
+		assertFalse(missingField.ok());
+		assertTrue(missingField.diagnostics().stream().anyMatch(d -> d.code().equals("per-vertex-ids")),
+			missingField.diagnostics().toString());
+
+		ProgramTranslation noDefaults = Translator.translate(new ProgramRequest("no_defaults",
+			ProgramRequest.Family.GBUFFERS,
+			List.of(new StageSource(Stage.VERTEX, VS, vl), new StageSource(Stage.FRAGMENT, fs, fl)),
+			VertexLayout.of(new VertexAttribute(ProgramRequest.Semantic.POSITION, "float3", 0, 0)),
+			List.of(new ColorTarget(0, 0, 4)), List.of(), List.of(), List.of(), noBase, null, false,
+			new PerVertexIds(SLOT, null, null, "qsIdsBase")));
+		assertFalse(noDefaults.ok());
+		assertTrue(noDefaults.diagnostics().stream().anyMatch(d -> d.code().equals("per-vertex-ids")),
+			noDefaults.diagnostics().toString());
+
+		ProgramTranslation missingBlock = Translator.translate(new ProgramRequest("missing_block",
+			ProgramRequest.Family.GBUFFERS,
+			List.of(new StageSource(Stage.VERTEX, VS, vl), new StageSource(Stage.FRAGMENT, fs, fl)),
+			VertexLayout.of(new VertexAttribute(ProgramRequest.Semantic.POSITION, "float3", 0, 0)),
+			List.of(new ColorTarget(0, 0, 4)), List.of(), List.of(), List.of(), noBase, null, false,
+			new PerVertexIds(SLOT, "MissingDrawBlock", "qsIdsDefault", "qsIdsBase")));
+		assertFalse(missingBlock.ok());
+		assertTrue(missingBlock.diagnostics().stream().anyMatch(d -> d.code().equals("per-vertex-ids")
+			&& d.message().contains("MissingDrawBlock")),
+			missingBlock.diagnostics().toString());
 	}
 }

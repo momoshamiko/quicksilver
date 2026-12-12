@@ -317,6 +317,7 @@ public final class GbufferDelegate implements PassDelegate {
 	private static final int OFF_COLOR_MODULATOR = offset("colorModulator");
 	private static final int OFF_ATLAS_SIZE = offset("atlasSize");
 	private static final int OFF_IDS_DEFAULT = offset(ProgramRequests.DRAW_IDS_DEFAULT);
+	private static final int OFF_IDS_BASE = offset(ProgramRequests.DRAW_IDS_BASE);
 
 	/** The offset of a QsDraw member (the request's block layout, read once). */
 	static int drawOffset(String member) {
@@ -527,6 +528,12 @@ public final class GbufferDelegate implements PassDelegate {
 	/** The delegate of the active set (null while none: the caller then draws the game's own way). */
 	public static @Nullable GbufferDelegate active() {
 		return active;
+	}
+
+	/** True while an open delegate serves a set with at least one pack program that reads per-vertex ids. */
+	public static boolean activeReadsVertexIds() {
+		GbufferDelegate d = active;
+		return d != null && !d.closed && d.readsVertexIds;
 	}
 
 	/**
@@ -1534,12 +1541,17 @@ public final class GbufferDelegate implements PassDelegate {
 		}
 		if (this.mirrored) bindMirrors(enc, pv);
 		boolean idsDefault = false;
+		int idsBase = 0;
 		if (pv.perVertexIdSlot() >= 0) {
-			// E4-D: the records the draw's vertex buffer and stride were uploaded with, or the defaults record for a draw
-			// no upload covers (the prologue reads record 0 then: the QsDraw flag below). The defaults exist from the first
-			// draw on, so no draw is dropped for lack of an upload.
-			idsDefault = !this.vertexIds.bind(enc, pv.perVertexIdSlot(), this.vertexHandle, this.drawStride,
+			// E4-D: the records the draw's vertex buffer and stride were uploaded with, or a single-record inline
+			// uniform / defaults buffer (the prologue reads record 0 when qsIdsDefault != 0, else qs_vid - qsIdsBase).
+			int boundBase = this.vertexIds.bind(enc, pv.perVertexIdSlot(), this.vertexHandle, this.drawStride,
 				this.vertexIdDefaults());
+			if (boundBase < 0) {
+				idsDefault = true;
+			} else {
+				idsBase = boundBase;
+			}
 		}
 		for (long mask = this.constantSegmentMask; mask != 0L; mask &= mask - 1L) {
 			int slot = Long.numberOfTrailingZeros(mask);
@@ -1624,6 +1636,7 @@ public final class GbufferDelegate implements PassDelegate {
 		MemoryUtil.memPutInt(at + OFF_RENDER_STAGE, pv.renderStage());
 		MemoryUtil.memPutFloat(at + OFF_ALPHA_TEST_REF, pv.alphaTestRef());
 		MemoryUtil.memPutInt(at + OFF_IDS_DEFAULT, idsDefault ? 1 : 0);
+		MemoryUtil.memPutInt(at + OFF_IDS_BASE, idsBase);
 		MetalBridge.renderBytesAt(enc, EngineSlots.DRAW, at, DRAW_BYTES);
 		if (DrawLog.on()) {
 			noteEngineBuffer(EngineSlots.DRAW, at, 0, DRAW_BYTES);
@@ -1681,9 +1694,14 @@ public final class GbufferDelegate implements PassDelegate {
 				}
 			}
 			boolean idsDefault = true;
+			int idsBase = 0;
 			if (overlay.perVertexIdSlot() >= 0) {
-				idsDefault = !this.vertexIds.bind(enc, overlay.perVertexIdSlot(), this.vertexHandle, this.drawStride,
+				int boundBase = this.vertexIds.bind(enc, overlay.perVertexIdSlot(), this.vertexHandle, this.drawStride,
 					this.vertexIdDefaults());
+				if (boundBase >= 0) {
+					idsDefault = false;
+					idsBase = boundBase;
+				}
 			}
 			long at = this.drawScratch;
 			this.bindings.atlasSize(this.glintView, this.atlasSizeScratch);
@@ -1701,6 +1719,7 @@ public final class GbufferDelegate implements PassDelegate {
 			MemoryUtil.memPutInt(at + OFF_RENDER_STAGE, overlay.renderStage());
 			MemoryUtil.memPutFloat(at + OFF_ALPHA_TEST_REF, overlay.alphaTestRef());
 			MemoryUtil.memPutInt(at + OFF_IDS_DEFAULT, idsDefault ? 1 : 0);
+			MemoryUtil.memPutInt(at + OFF_IDS_BASE, idsBase);
 			MetalBridge.renderBytesAt(enc, EngineSlots.DRAW, at, DRAW_BYTES);
 			this.glintPassActive = true;
 			return true;

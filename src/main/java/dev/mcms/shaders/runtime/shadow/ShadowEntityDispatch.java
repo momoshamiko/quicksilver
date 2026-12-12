@@ -83,25 +83,47 @@ public final class ShadowEntityDispatch {
 			SubmitNodeCollector collector);
 	}
 
+	/** Prepares one pipeline's storage into a prepared frame ({@code FeatureRenderDispatcher::prepareFrame}). */
+	@FunctionalInterface
+	interface FramePreparer {
+		@Nullable PreparedFrame prepare(SubmitNodeStorage storage);
+	}
+
 	/**
 	 * One submit pipeline: the storage its submits go to, the dispatcher that prepares them, the staged buffer the dispatcher
-	 * uploads through, and the open prepared frame (null while none).
+	 * uploads through, and the open prepared frame (null while none). Empty pipelines skip {@code prepareFrame}.
 	 */
 	static final class Pipeline implements Drawable {
 		final SubmitNodeStorage storage = new SubmitNodeStorage();
-		final FeatureRenderDispatcher dispatcher;
-		final StagedVertexBuffer buffer;
+		final @Nullable FeatureRenderDispatcher dispatcher;
+		final @Nullable StagedVertexBuffer buffer;
+		private final FramePreparer preparer;
 		private @Nullable PreparedFrame frame;
+		private boolean hasSubmits;
 
 		Pipeline(FeatureRenderDispatcher dispatcher, StagedVertexBuffer buffer) {
-			this.dispatcher = dispatcher;
-			this.buffer = buffer;
+			this(dispatcher, buffer, dispatcher::prepareFrame);
 		}
 
-		/** Prepares the submitted draws (a frame still open from a frame that never drew is closed first). */
+		Pipeline(@Nullable FeatureRenderDispatcher dispatcher, @Nullable StagedVertexBuffer buffer,
+				FramePreparer preparer) {
+			this.dispatcher = dispatcher;
+			this.buffer = buffer;
+			this.preparer = preparer;
+		}
+
+		void markSubmitted() {
+			this.hasSubmits = true;
+		}
+
+		/** Prepares the submitted draws (a frame still open from a frame that never drew is closed first). Skips empty pipelines. */
 		void prepare() {
 			closeFrame();
-			this.frame = this.dispatcher.prepareFrame(this.storage);
+			if (!this.hasSubmits && !hasStorageSubmits(this.storage)) {
+				return;
+			}
+			this.hasSubmits = false;
+			this.frame = this.preparer.prepare(this.storage);
 		}
 
 		@Override
@@ -125,14 +147,40 @@ public final class ShadowEntityDispatch {
 		}
 
 		void endFrame() {
-			this.buffer.endFrame();
+			if (this.buffer != null) {
+				this.buffer.endFrame();
+			}
 		}
 
 		void close() {
 			closeFrame();
-			this.dispatcher.close();
-			this.buffer.close();
+			this.hasSubmits = false;
+			if (this.dispatcher != null) {
+				this.dispatcher.close();
+			}
+			if (this.buffer != null) {
+				this.buffer.close();
+			}
 		}
+	}
+
+	/** Whether {@code storage} holds at least one non-empty submitted render phase. */
+	static boolean hasStorageSubmits(SubmitNodeStorage storage) {
+		if (!storage.seeThrough().isEmpty()) {
+			return true;
+		}
+		var orders = storage.getSubmitsPerOrder();
+		if (orders.isEmpty()) {
+			return false;
+		}
+		for (var collection : orders.values()) {
+			for (var phase : collection.allPhases()) {
+				if (!phase.isEmpty()) {
+					return true;
+				}
+			}
+		}
+		return false;
 	}
 
 	private final @Nullable Minecraft mc;
@@ -154,6 +202,7 @@ public final class ShadowEntityDispatch {
 	private @Nullable CameraRenderState blockCamera;
 	private @Nullable BlockEntityRenderDispatcher blockDispatcher;
 	private float blockPartialTick;
+	private double blockCullRadius = -1.0;
 
 	/** Creates the dispatch with the game's render buffers and atlases (the render thread, with a game renderer). */
 	public ShadowEntityDispatch(Minecraft mc, GbufferDelegate delegate) {
@@ -200,7 +249,14 @@ public final class ShadowEntityDispatch {
 	 * from the camera, through {@link #submitStates}.
 	 */
 	public void submit(CameraRenderState camera) {
-		submitStates(ShadowEntities.get().entityStates(), camera, this.submitEntity, this.pose, this.entityPipeline.storage);
+		List<EntityRenderState> states = ShadowEntities.get().entityStates();
+		if (states.isEmpty()) {
+			return;
+		}
+		submitStates(states, camera, this.submitEntity, this.pose, this.entityPipeline.storage);
+		if (hasStorageSubmits(this.entityPipeline.storage)) {
+			this.entityPipeline.markSubmitted();
+		}
 	}
 
 	/**
@@ -218,14 +274,42 @@ public final class ShadowEntityDispatch {
 		}
 	}
 
+	/**
+	 * Whether a block entity centered at {@code (blockCenterX, blockCenterY, blockCenterZ)} lies within {@code cullRadius}
+	 * of the camera. Negative radius disables distance culling; zero disables block-entity shadow submits.
+	 */
+	static boolean withinBlockDistance(double blockCenterX, double blockCenterY, double blockCenterZ,
+			double camX, double camY, double camZ, double cullRadius) {
+		if (cullRadius < 0.0) {
+			return true;
+		}
+		if (cullRadius == 0.0) {
+			return false;
+		}
+		double dx = blockCenterX - camX;
+		double dy = blockCenterY - camY;
+		double dz = blockCenterZ - camZ;
+		return dx * dx + dy * dy + dz * dz <= cullRadius * cullRadius;
+	}
+
 	/** Submits the block entities of the light's culled sections into the block pipeline (the game's submit, per block entity). */
 	public void submitBlockEntities(CameraRenderState camera) {
+		this.blockCullRadius = ShadowEntities.get().effectiveEntityCullRadius();
+		if (this.blockCullRadius == 0.0) {
+			return;
+		}
 		this.blockCamera = camera;
 		this.blockDispatcher = mc().getBlockEntityRenderDispatcher();
 		this.blockPartialTick = mc().getDeltaTracker().getGameTimeDeltaPartialTick(true);
-		ShadowTerrain.get().forEachBlockEntity(this.extractBlockEntity);
-		this.blockCamera = null;
-		this.blockDispatcher = null;
+		try {
+			ShadowTerrain.get().forEachBlockEntity(this.extractBlockEntity);
+		} finally {
+			this.blockCamera = null;
+			this.blockDispatcher = null;
+			if (hasStorageSubmits(this.blockPipeline.storage)) {
+				this.blockPipeline.markSubmitted();
+			}
+		}
 	}
 
 	private void submitBlockEntity(BlockEntity entity) {
@@ -234,17 +318,27 @@ public final class ShadowEntityDispatch {
 		if (camera == null || dispatcher == null) {
 			return;
 		}
+		Vec3 position = camera.pos;
+		if (this.blockCullRadius >= 0.0) {
+			BlockPos pos = entity.getBlockPos();
+			if (!withinBlockDistance(pos.getX() + 0.5, pos.getY() + 0.5, pos.getZ() + 0.5,
+					position.x, position.y, position.z, this.blockCullRadius)) {
+				return;
+			}
+		}
 		// The flag is the game's main extraction's (LevelExtractor bytecodes 297-298): see the class comment.
 		BlockEntityRenderState state = dispatcher.tryExtractRenderState(entity, this.blockPartialTick, null, false);
 		if (state == null) {
 			return;
 		}
 		BlockPos at = state.blockPos;
-		Vec3 position = camera.pos;
 		this.pose.pushPose();
 		this.pose.translate(at.getX() - position.x, at.getY() - position.y, at.getZ() - position.z);
-		dispatcher.submit(state, this.pose, this.blockPipeline.storage, camera);
-		this.pose.popPose();
+		try {
+			dispatcher.submit(state, this.pose, this.blockPipeline.storage, camera);
+		} finally {
+			this.pose.popPose();
+		}
 	}
 
 	/** Prepares both pipelines (before the shadow pass opens). */

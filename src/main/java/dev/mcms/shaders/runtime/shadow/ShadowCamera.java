@@ -47,22 +47,32 @@ public final class ShadowCamera {
 	 * {@code shadowIntervalSize} (0 disables the snapping), {@code distanceRenderMul} is {@code shadowDistanceRenderMul}
 	 * (a positive value enables render-distance culling), {@code pathRotationDegrees} is {@code sunPathRotation},
 	 * {@code resolution} is {@code shadowMapResolution}, {@code nearPlane} and {@code farPlane} are
-	 * {@code shadowNearPlane} and {@code shadowFarPlane}, and {@code voxelDistance} is the half-width {@code reversed}
-	 * keeps from the caster cull ({@link CasterCull}).
+	 * {@code shadowNearPlane} and {@code shadowFarPlane}, {@code voxelDistance} is the half-width {@code reversed} keeps
+	 * from the caster cull ({@link CasterCull}), and {@code entityDistanceMul} is {@code entityShadowDistanceMul} (scales
+	 * entity and block-entity shadow distance relative to terrain shadow distance; default 1.0, values below 0.01 disable
+	 * non-player entity and block-entity shadows).
 	 */
 	public record Settings(int resolution, float fovDegrees, float distance, float intervalSize,
 			float distanceRenderMul, float pathRotationDegrees, float nearPlane, float farPlane,
-			ShaderProperties.ShadowCulling culling, float voxelDistance) {
+			ShaderProperties.ShadowCulling culling, float voxelDistance, float entityDistanceMul) {
 
 		/** The documented defaults (OptiFine "Fragment Shader Configuration"; Iris constants pages). */
 		public static final Settings DEFAULTS = new Settings(1024, 0f, 160f, 2f, -1f, 0f, 0.05f, 256f,
-			ShaderProperties.ShadowCulling.TRUE, 160f);
+			ShaderProperties.ShadowCulling.TRUE, 160f, 1.0f);
 
-		/** Settings with the documented near and far planes (0.05 and 256), {@code voxelDistance} and {@code shadow.culling}. */
+		/** Settings with the documented near and far planes (0.05 and 256), {@code voxelDistance}, {@code shadow.culling} and {@code entityShadowDistanceMul}. */
 		public Settings(int resolution, float fovDegrees, float distance, float intervalSize, float distanceRenderMul,
 				float pathRotationDegrees) {
 			this(resolution, fovDegrees, distance, intervalSize, distanceRenderMul, pathRotationDegrees, 0.05f, 256f,
-				ShaderProperties.ShadowCulling.TRUE, DEFAULTS.voxelDistance());
+				ShaderProperties.ShadowCulling.TRUE, DEFAULTS.voxelDistance(), DEFAULTS.entityDistanceMul());
+		}
+
+		/** Settings with the default {@code entityShadowDistanceMul} (1.0). */
+		public Settings(int resolution, float fovDegrees, float distance, float intervalSize, float distanceRenderMul,
+				float pathRotationDegrees, float nearPlane, float farPlane, ShaderProperties.ShadowCulling culling,
+				float voxelDistance) {
+			this(resolution, fovDegrees, distance, intervalSize, distanceRenderMul, pathRotationDegrees, nearPlane,
+				farPlane, culling, voxelDistance, DEFAULTS.entityDistanceMul());
 		}
 
 		/**
@@ -93,7 +103,8 @@ public final class ShadowCamera {
 				pathRotation,
 				value(shadowConstants, "shadowNearPlane", DEFAULTS.nearPlane()),
 				value(shadowConstants, "shadowFarPlane", DEFAULTS.farPlane()), culling,
-				value(shadowConstants, "voxelDistance", DEFAULTS.voxelDistance()));
+				value(shadowConstants, "voxelDistance", DEFAULTS.voxelDistance()),
+				value(shadowConstants, "entityShadowDistanceMul", DEFAULTS.entityDistanceMul()));
 		}
 
 		private static float value(Map<String, ConstValue> constants, String name, float dflt) {
@@ -110,6 +121,13 @@ public final class ShadowCamera {
 	 */
 	public static final float EYE_OFFSET = 100f;
 
+	/**
+	 * Extra radius margin in blocks added to {@link #effectiveEntityCullRadius()} when {@code entityShadowDistanceMul} scales
+	 * entity shadow distance ({@code != 1.0f} and positive). Packs that fade entity shadows smoothly across the boundary never
+	 * pop before the fade finishes.
+	 */
+	public static final float ENTITY_FADE_MARGIN = 2.0f;
+
 	private Settings settings = Settings.DEFAULTS;
 	/** The up axis of the shadow view: (0, -sin p, -cos p) for the sun's path tilt p (see the class comment). */
 	private float upX, upY, upZ;
@@ -120,6 +138,8 @@ public final class ShadowCamera {
 	private final Matrix4f projectionInverse = new Matrix4f();
 	private final Matrix4f viewProjection = new Matrix4f();
 	private float cullRadius = -1f;
+	private float entityCullRadius = -1f;
+	private float effectiveEntityCullRadius = -1f;
 
 	/** Starts with the documented defaults; {@link #configure} replaces them at a set's install. */
 	public ShadowCamera() {
@@ -144,6 +164,17 @@ public final class ShadowCamera {
 		this.projection.invert(this.projectionInverse);
 		this.cullRadius = settings.culling() == ShaderProperties.ShadowCulling.FALSE || settings.distanceRenderMul() <= 0f
 			? -1f : distance * settings.distanceRenderMul();
+		float entityMul = settings.entityDistanceMul();
+		if (!Float.isFinite(entityMul) || entityMul < 0.01f) {
+			this.entityCullRadius = 0f;
+		} else if (entityMul == 1.0f) {
+			this.entityCullRadius = this.cullRadius;
+		} else {
+			float base = this.cullRadius >= 0f ? this.cullRadius : distance;
+			this.entityCullRadius = base * entityMul;
+		}
+		this.effectiveEntityCullRadius = this.entityCullRadius > 0f && entityMul != 1.0f
+			? this.entityCullRadius + ENTITY_FADE_MARGIN : this.entityCullRadius;
 	}
 
 	/** The settings in effect. */
@@ -231,5 +262,25 @@ public final class ShadowCamera {
 	/** The render-distance culling radius in blocks ({@code shadowDistance * shadowDistanceRenderMul}), or -1 for none. */
 	public float cullRadius() {
 		return cullRadius;
+	}
+
+	/**
+	 * The raw entity and block-entity shadow culling radius in blocks from {@code entityShadowDistanceMul}: {@code 0} when
+	 * the multiplier is non-finite or below the documented minimum {@code 0.01} (disables non-player entity and block-entity
+	 * shadows), {@link #cullRadius()} when the multiplier is {@code 1.0}, and {@code base * entityShadowDistanceMul}
+	 * otherwise (where {@code base} is {@link #cullRadius()} when non-negative, else {@code shadowDistance}).
+	 */
+	public float entityCullRadius() {
+		return entityCullRadius;
+	}
+
+	/**
+	 * The entity and block-entity culling radius used at runtime: adds {@link #ENTITY_FADE_MARGIN} (2 blocks) when
+	 * {@link #entityCullRadius()} is positive and {@code entityShadowDistanceMul != 1.0f} so packs that smoothly fade entity
+	 * shadows past {@code shadowDistance * entityShadowDistanceMul} do not pop before the fade completes. Exact (no extra
+	 * margin) when unlimited ({@code -1}), disabled ({@code 0}), or unscaled ({@code entityShadowDistanceMul == 1.0f}).
+	 */
+	public float effectiveEntityCullRadius() {
+		return effectiveEntityCullRadius;
 	}
 }

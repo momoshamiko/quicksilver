@@ -25,9 +25,10 @@ import java.util.regex.Pattern;
  * need no test.
  */
 public final class OptionDiscovery {
-	/** The const names shaders.properties documents as options (the list in the OptiFine doc's shaders.properties). */
+	/** The const names shaders.properties and the Iris constants docs document as options. */
 	public static final Set<String> DOCUMENTED_CONSTS = Set.of(
-		"shadowMapResolution", "shadowDistance", "shadowDistanceRenderMul", "shadowIntervalSize",
+		"shadowMapResolution", "shadowDistance", "shadowDistanceRenderMul", "entityShadowDistanceMul",
+		"shadowIntervalSize",
 		"generateShadowMipmap", "generateShadowColorMipmap", "shadowHardwareFiltering", "shadowHardwareFiltering0",
 		"shadowHardwareFiltering1", "shadowtex0Mipmap", "shadowtexMipmap", "shadowtex1Mipmap", "shadowcolor0Mipmap",
 		"shadowColor0Mipmap", "shadowcolor1Mipmap", "shadowColor1Mipmap", "shadowtex0Nearest", "shadowtexNearest",

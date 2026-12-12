@@ -3,7 +3,6 @@ package dev.mcms.shaders.runtime.gbuffers;
 
 import com.mojang.blaze3d.systems.RenderSystem;
 import com.mojang.renderpearl.api.buffers.GpuBuffer;
-import com.mojang.renderpearl.api.buffers.GpuBufferSlice;
 import com.mojang.renderpearl.api.commands.CommandEncoder;
 import com.mojang.renderpearl.api.device.GpuDevice;
 import dev.mcms.metal.MetalBridge;
@@ -12,90 +11,131 @@ import dev.mcms.shaders.runtime.entities.EntityVertexIds;
 import java.nio.ByteBuffer;
 import java.nio.ByteOrder;
 import java.util.Arrays;
-import java.util.Objects;
 import org.jspecify.annotations.Nullable;
+import org.lwjgl.system.MemoryUtil;
 
 /**
  * The per-vertex id side buffers the vertex stage reads at {@code [[vertex_id]]} (plan.md E4, ProgramRequest.PerVertexIds).
  *
- * <p>Each staged vertex buffer's upload publishes its ranges' ids ({@link #publish}): one device buffer per stride the
- * upload packed, keyed by the vertex buffer object, so a draw finds the records of the upload that wrote its vertices.
- * A publish replaces everything the same vertex buffer served before, because the game pools vertex buffers and a
- * reused one holds the new frame's vertices. An entry serves its vertex buffer only while that buffer is open: the
- * game may close a pooled buffer and hand its address to a new one, and the new buffer must not read the old records.
- * The bytes go through the game's command encoder, which orders each write against the GPU's reads of the buffer's
- * previous contents: every bind marks its side buffer used ({@link MetalBridge#renderBuffer}).
+ * <p>Each staged vertex buffer's upload publishes its ranges' ids ({@link #publish}): one entry per stride the upload
+ * packed, keyed by the vertex buffer object, so a draw finds the records of the upload that wrote its vertices. A
+ * publish replaces everything the same vertex buffer served before, because the game pools vertex buffers and a reused
+ * one holds the new frame's vertices. An entry serves its vertex buffer only while that buffer is open: the game may
+ * close a pooled buffer and hand its address to a new one, and the new buffer must not read the old records.
  *
- * <p>A draw no upload covers (Sodium's terrain, the sky, the clouds, the hand without records) binds one shared
- * defaults record instead ({@link #bind} returns false), made on the first such bind; the QsDraw flag tells the prologue
- * to read record 0.
- *
- * <p>Allocation: an entry's device buffer and staging memory grow only when a frame needs more than they hold; the
- * steady-state publish and bind allocate nothing on the Java heap.
+ * <p>Three bind paths avoid unnecessary GPU copies:
+ * <ul>
+ * <li>A stride whose every uploaded vertex shares one non-default triple binds those 12 bytes inline via
+ * {@link MetalBridge#renderBytesAt} ({@link #bind} returns {@code -1}, so {@code qsIdsDefault = 1} reads record 0).</li>
+ * <li>A mixed stride writes its compact {@link EntityVertexIds#directBytes()} directly into a 3-slot {@link GpuBuffer}
+ * ring ({@link #RING_SIZE} &gt; 2 in-flight frames so {@code MetalEncoder.writeToBuffer} hits its zero-blit CPU copy
+ * path), and {@link #bind} returns {@link EntityVertexIds#baseVertex()} (&ge; 0) for {@code qsIdsBase}.</li>
+ * <li>A draw no upload covers (or an omitted all-default stride) binds one shared defaults record ({@link #bind}
+ * returns {@code -1}, so {@code qsIdsDefault = 1} reads record 0).</li>
+ * </ul>
  */
 final class VertexIdBuffers {
 
 	/** The usage of the side buffers: read by the vertex stage, written by the engine's copies. */
 	private static final int USAGE = GpuBuffer.USAGE_VERTEX | GpuBuffer.USAGE_COPY_DST;
+	/** Exceeds MetalEncoder's 2 in-flight frames so writes reuse an idle slot without a GPU blit. */
+	private static final int RING_SIZE = 3;
 
-	/** One (vertex buffer, stride) side buffer: its device buffer and the staging memory its bytes are copied through. */
+	/** One (vertex buffer, stride) entry: either an inline uniform triple or a 3-slot ring of compact side buffers. */
 	private static final class Entry {
-		/** The vertex buffer this side buffer serves; null while the entry is free. */
+		/** The vertex buffer this entry serves; null while the entry is free. */
 		@Nullable GpuBuffer vertex;
 		int stride;
-		@Nullable GpuBuffer buffer;
-		/** The side buffer's whole extent, made with the buffer; a write copies the record bytes into its start. */
-		@Nullable GpuBufferSlice whole;
-		ByteBuffer staging = ByteBuffer.allocateDirect(0);
+		boolean uniform;
+		int uEntity;
+		int uBlock;
+		int uItem;
+		int baseVertex;
+		final @Nullable GpuBuffer[] ring = new GpuBuffer[RING_SIZE];
+		int cursor;
+		@Nullable GpuBuffer bound;
 	}
 
 	private Entry[] entries = new Entry[0];
 	private int entryCount;
 	/** The defaults record: one record of the id maps' defaults, read by a draw with no records (made on the first bind). */
 	private @Nullable GpuBuffer defaults;
+	/** Native 12-byte scratch for binding uniform stride triples inline via {@link MetalBridge#renderBytesAt}. */
+	private long uniformScratch = MemoryUtil.nmemCalloc(1, EntityVertexIds.BYTES_PER_VERTEX);
 
 	/**
 	 * Replaces what vertex buffer {@code vertex} serves with the side buffers of one upload: {@code ranges} (already
-	 * resolved for the upload) gives one side buffer per stride the upload packed. Entries of closed vertex buffers are
-	 * released here too, so no entry keeps a buffer the game dropped.
+	 * resolved for the upload) gives one entry per non-default stride the upload packed. Entries of closed vertex
+	 * buffers are released here too, so no entry keeps a buffer the game dropped.
 	 */
 	void publish(GpuBuffer vertex, EntityCapture.Ranges ranges) {
 		for (int i = 0; i < entryCount; i++) {
 			Entry e = entries[i];
 			if (e.vertex != null && (e.vertex == vertex || e.vertex.isClosed())) {
 				e.vertex = null;
+				e.bound = null;
+				e.uniform = false;
 			}
 		}
-		GpuDevice device = RenderSystem.getDevice();
-		CommandEncoder encoder = device.createCommandEncoder();
+		GpuDevice device = null;
+		CommandEncoder encoder = null;
 		for (int p = 0; p < ranges.sideBufferCount(); p++) {
 			EntityVertexIds ids = ranges.sideBufferAt(p);
+			if (ids.isUniform()) {
+				Entry e = acquire(vertex, ids.stride());
+				e.uniform = true;
+				e.uEntity = ids.uniformEntity();
+				e.uBlock = ids.uniformBlockEntity();
+				e.uItem = ids.uniformItem();
+				e.baseVertex = 0;
+				e.bound = null;
+				continue;
+			}
 			if (ids.byteCount() == 0) {
 				continue;
+			}
+			if (device == null) {
+				device = RenderSystem.getDevice();
+				encoder = device.createCommandEncoder();
 			}
 			write(device, encoder, acquire(vertex, ids.stride()), ids);
 		}
 	}
 
 	/**
-	 * Binds the side buffer of vertex buffer {@code vertex} (its native handle) at {@code stride} to {@code slot}, or the
-	 * defaults record when no open upload served that stride. Returns true when the draw's own records bound, false when
-	 * the defaults did. {@code defaultIds} are the id maps' defaults; they are read only by the bind that makes the record.
+	 * Binds the side buffer (or inline uniform record) of vertex buffer {@code vertex} (its native handle) at
+	 * {@code stride} to {@code slot}, or the shared defaults record when no open upload served that stride.
+	 *
+	 * @return {@code >= 0}: the compact side buffer's {@code baseVertex} ({@code qsIdsDefault = 0, qsIdsBase = result});
+	 * {@code -1}: a single-record buffer (inline uniform or shared defaults) bound at record 0
+	 * ({@code qsIdsDefault = 1, qsIdsBase = 0}).
 	 */
-	boolean bind(long enc, int slot, long vertex, int stride, int[] defaultIds) {
+	int bind(long enc, int slot, long vertex, int stride, int[] defaultIds) {
 		for (int i = 0; i < entryCount; i++) {
 			Entry e = entries[i];
-			if (e.vertex != null && e.buffer != null && e.stride == stride && !e.vertex.isClosed()
+			if (e.vertex != null && e.stride == stride && !e.vertex.isClosed()
 					&& MetalBridge.bufferHandle(e.vertex) == vertex) {
-				MetalBridge.renderBuffer(enc, slot, e.buffer, 0);
-				return true;
+				if (e.uniform) {
+					if (uniformScratch != 0L) {
+						MemoryUtil.memPutInt(uniformScratch, e.uEntity);
+						MemoryUtil.memPutInt(uniformScratch + 4L, e.uBlock);
+						MemoryUtil.memPutInt(uniformScratch + 8L, e.uItem);
+						MetalBridge.renderBytesAt(enc, slot, uniformScratch, EntityVertexIds.BYTES_PER_VERTEX);
+						return -1;
+					}
+					break;
+				}
+				if (e.bound != null) {
+					MetalBridge.renderBuffer(enc, slot, e.bound, 0);
+					return e.baseVertex;
+				}
 			}
 		}
 		if (defaults == null) {
 			defaults = defaultsBuffer(defaultIds);
 		}
 		MetalBridge.renderBuffer(enc, slot, defaults, 0);
-		return false;
+		return -1;
 	}
 
 	/** A free entry of this stride, else any free entry, else a new one; claimed for {@code vertex}. */
@@ -126,25 +166,24 @@ final class VertexIdBuffers {
 		return any;
 	}
 
-	/** Copies one side buffer's bytes into the entry's device buffer (grown when the bytes do not fit). */
+	/** Writes one mixed side buffer's direct bytes into the next slot of the entry's 3-slot device ring. */
 	private static void write(GpuDevice device, CommandEncoder encoder, Entry e, EntityVertexIds ids) {
 		int bytes = ids.byteCount();
-		if (e.buffer == null || e.buffer.size() < bytes) {
-			long size = e.buffer == null ? bytes : Math.max(bytes, 2 * e.buffer.size());
-			if (e.buffer != null) {
-				e.buffer.close();
+		int slot = e.cursor;
+		e.cursor = (slot + 1) % RING_SIZE;
+		GpuBuffer buf = e.ring[slot];
+		if (buf == null || buf.size() < bytes) {
+			long size = buf == null ? bytes : Math.max(bytes, 2 * buf.size());
+			if (buf != null) {
+				buf.close();
 			}
-			GpuBuffer buffer = device.createBuffer(() -> "mcms per-vertex ids", USAGE, size);
-			e.buffer = buffer;
-			e.whole = buffer.slice(0, size);
+			buf = device.createBuffer(() -> "mcms per-vertex ids", USAGE, size);
+			e.ring[slot] = buf;
 		}
-		if (e.staging.capacity() < bytes) {
-			e.staging = ByteBuffer.allocateDirect(Math.max(bytes, 2 * e.staging.capacity()));
-		}
-		e.staging.clear();
-		e.staging.put(0, ids.bytes(), 0, bytes);
-		e.staging.limit(bytes);
-		encoder.writeToBuffer(Objects.requireNonNull(e.whole), e.staging);
+		e.bound = buf;
+		e.uniform = false;
+		e.baseVertex = ids.baseVertex();
+		encoder.writeToBuffer(buf.slice(0, bytes), ids.directBytes());
 	}
 
 	/** The defaults record: the id maps' defaults, little-endian, as {@link EntityVertexIds} packs them. */
@@ -154,21 +193,28 @@ final class VertexIdBuffers {
 		return RenderSystem.getDevice().createBuffer(() -> "mcms default per-vertex ids", USAGE, value);
 	}
 
-	/** Releases every device buffer. The registry binds nothing after it. */
+	/** Releases every device buffer and native scratch. Safe to call more than once. */
 	void close() {
 		for (int i = 0; i < entryCount; i++) {
 			Entry e = entries[i];
-			if (e.buffer != null) {
-				e.buffer.close();
+			for (int s = 0; s < RING_SIZE; s++) {
+				if (e.ring[s] != null) {
+					e.ring[s].close();
+					e.ring[s] = null;
+				}
 			}
-			e.buffer = null;
-			e.whole = null;
+			e.bound = null;
 			e.vertex = null;
+			e.uniform = false;
 		}
 		entryCount = 0;
 		if (defaults != null) {
 			defaults.close();
 			defaults = null;
+		}
+		if (uniformScratch != 0L) {
+			MemoryUtil.nmemFree(uniformScratch);
+			uniformScratch = 0L;
 		}
 	}
 }

@@ -308,11 +308,19 @@ public record ProgramRequest(String name, Family family, List<StageSource> stage
 	 * shared sequential index buffer is the vertex's own index plus base vertex (engine-entity-draws.md 1); null (the
 	 * default) leaves the three uniforms to the uniform schema.
 	 *
-	 * <p>A draw with no records binds a one-record defaults buffer instead: the vertex stage then reads record 0. The
-	 * engine block {@code defaultsBlock} carries the flag {@code defaultsMember}, non-zero for such a draw, and the
-	 * prologue selects index 0 while it is. Both are null when the program reads its records unconditionally.
+	 * <p>A draw with no records (or one whose entire stride shares one inline uniform record) binds a one-record buffer
+	 * instead: the vertex stage then reads record 0. The engine block {@code defaultsBlock} carries the flag
+	 * {@code defaultsMember}, non-zero for such a draw, and the prologue selects index 0 while it is. When
+	 * {@code baseMember} is non-null, a non-default draw subtracts {@code uint(baseMember)} from {@code vertex_id} so
+	 * compact per-stride side buffers cover only the uploaded draws' vertex window {@code [minVertex, maxEndVertex)}.
+	 * Both block fields are null when the program reads its records unconditionally.
 	 */
-	public record PerVertexIds(int slot, @Nullable String defaultsBlock, @Nullable String defaultsMember) {
+	public record PerVertexIds(int slot, @Nullable String defaultsBlock, @Nullable String defaultsMember,
+			@Nullable String baseMember) {
+		/** Three-argument form without a compact base-vertex offset (indexes directly with {@code vertex_id}). */
+		public PerVertexIds(int slot, @Nullable String defaultsBlock, @Nullable String defaultsMember) {
+			this(slot, defaultsBlock, defaultsMember, null);
+		}
 	}
 	/**
 	 * The entity overlay input (plan.md E4, "Per-entity values"): while the request carries it, the uniform

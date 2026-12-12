@@ -688,6 +688,151 @@ class GbufferDrawGpuTest {
 		}
 	}
 
+	/**
+	 * End-to-end GPU proof of compact mode through {@link GbufferDelegate} and {@link StagedVertexBuffer}: a leading
+	 * draw of another vertex stride pushes the mixed {@code POSITION_COLOR} draws to a non-zero {@code baseVertex}
+	 * ({@code qsIdsBase > 0}); a second buffer with a single uniform non-default triple binds inline 12 bytes
+	 * ({@code qsIdsDefault = 1}); and a third buffer with all-default ids omits its side buffer and reads defaults.
+	 */
+	@Test
+	void compactAndUniformStagedUploadsDeliverExactIdsThroughGbufferDelegate() throws Exception {
+		System.setProperty("mcms.metal.mslCache", "false");
+		if (RenderSystem.tryGetDevice() == null) {
+			RenderSystem.initRenderThread();
+			RenderSystem.initRenderer(BackendPassHarness.newDevice());
+		}
+		long ctx = MetalBridge.currentContext();
+		long enc = MetalBridge.createHeadlessEncoder(ctx);
+		int size = 8;
+		VertexFormat colorFormat = DefaultVertexFormat.POSITION_COLOR;
+		VertexFormat prefixFormat = DefaultVertexFormat.POSITION_TEX_COLOR; // stride 24 pushes stride-16 draws past vertex 0
+		StagedVertexBuffer mixedStaged = new StagedVertexBuffer(() -> "compact mixed ids", 1 << 18);
+		StagedVertexBuffer uniformStaged = new StagedVertexBuffer(() -> "uniform inline ids", 1 << 18);
+		StagedVertexBuffer defaultStaged = new StagedVertexBuffer(() -> "all-default ids", 1 << 18);
+		try {
+			// Mixed staged buffer: 6 vertices of stride 24 (144 bytes -> baseVertex 9 for stride 16), then draw A & draw B.
+			EntityCapture.Ranges mixedRanges = new EntityCapture.Ranges();
+			Draw prefix = mixedStaged.appendDraw(prefixFormat, PrimitiveTopology.TRIANGLES);
+			Draw a = mixedStaged.appendDraw(colorFormat, PrimitiveTopology.TRIANGLES);
+			Draw b = mixedStaged.appendDraw(colorFormat, PrimitiveTopology.TRIANGLES);
+			mixedRanges.builderRequested(0, prefix, DEFAULTS);
+			VertexConsumer prefixConsumer = mixedStaged.getVertexBuilder(prefix);
+			for (int v = 0; v < 6; v++) {
+				prefixConsumer.addVertex(0f, 0f, 0f).setUv(0f, 0f).setColor(1f, 1f, 1f, 1f);
+			}
+			long at = 6L * prefixFormat.getVertexSize();
+			at = submit(mixedStaged, mixedRanges, a, IDS_A, at, CORNERS_A);
+			at = submit(mixedStaged, mixedRanges, b, IDS_B, at, CORNERS_B);
+			mixedRanges.lastBuilderFlushed(at);
+			mixedStaged.upload();
+			ExecuteInfo ip = mixedStaged.getExecuteInfo(prefix);
+			ExecuteInfo ia = mixedStaged.getExecuteInfo(a);
+			ExecuteInfo ib = mixedStaged.getExecuteInfo(b);
+			assertTrue(ia.baseVertex() > 0, "prefix draw must push compact draw A to a non-zero baseVertex");
+			mixedRanges.addUploadedDraw(prefix, prefixFormat.getVertexSize(), ip.baseVertex(), 6);
+			mixedRanges.addUploadedDraw(a, 16, ia.baseVertex(), 3);
+			mixedRanges.addUploadedDraw(b, 16, ib.baseVertex(), 3);
+			mixedRanges.resolve(at, DEFAULTS, true);
+			assertEquals(1, mixedRanges.sideBufferCount());
+			assertEquals(ia.baseVertex(), mixedRanges.sideBuffer(16).baseVertex());
+			assertEquals(6, mixedRanges.sideBuffer(16).vertexCount());
+
+			// Uniform non-default staged buffer: single triple IDS_C covering every uploaded vertex.
+			EntityCapture.Ranges uniformRanges = new EntityCapture.Ranges();
+			Draw c = uniformStaged.appendDraw(colorFormat, PrimitiveTopology.TRIANGLES);
+			long atC = submit(uniformStaged, uniformRanges, c, IDS_C, 0, CORNERS_C);
+			uniformRanges.lastBuilderFlushed(atC);
+			uniformStaged.upload();
+			ExecuteInfo ic = uniformStaged.getExecuteInfo(c);
+			uniformRanges.addUploadedDraw(c, 16, ic.baseVertex(), 3);
+			uniformRanges.resolve(atC, DEFAULTS, true);
+			assertTrue(uniformRanges.sideBuffer(16).isUniform());
+
+			// All-default staged buffer: omitted completely in compact mode.
+			EntityCapture.Ranges defaultRanges = new EntityCapture.Ranges();
+			Draw d = defaultStaged.appendDraw(colorFormat, PrimitiveTopology.TRIANGLES);
+			long atD = submit(defaultStaged, defaultRanges, d, DEFAULTS, 0, CORNERS_D);
+			defaultRanges.lastBuilderFlushed(atD);
+			defaultStaged.upload();
+			ExecuteInfo id = defaultStaged.getExecuteInfo(d);
+			defaultRanges.addUploadedDraw(d, 16, id.baseVertex(), 3);
+			defaultRanges.resolve(atD, DEFAULTS, true);
+			assertEquals(0, defaultRanges.sideBufferCount());
+
+			ProgramTranslation program = Translator.translate(new ProgramRequest("gbuffers_ids_compact",
+				ProgramRequest.Family.GBUFFERS,
+				List.of(new StageSource(Stage.VERTEX, IDS_VS, lines(IDS_VS)),
+					new StageSource(Stage.FRAGMENT, IDS_FS, lines(IDS_FS))),
+				VertexLayout.of(new VertexAttribute(Semantic.POSITION, "float3", 0, 0)),
+				List.of(new ColorTarget(0, 0, 4)), List.of(), List.of(), List.of(),
+				new UniformSchema(List.of(ProgramRequests.DRAW_BLOCK)), null, false,
+				new ProgramRequest.PerVertexIds(EngineSlots.PER_VERTEX_IDS, ProgramRequests.DRAW_BLOCK.name(),
+					ProgramRequests.DRAW_IDS_DEFAULT, ProgramRequests.DRAW_IDS_BASE)));
+			assertTrue(program.ok(), "translation failed: " + program.diagnostics());
+			long pso = pipeline(ctx, program.msl(), program.vertexEntry(), program.fragmentEntry(),
+				GbufferPlans.vertexWords(16, List.of(POSITION_FLOAT3)), 1);
+			GbufferPlans.PackVariant variant = new Stub(pso, pso, new GbufferPlans.DepthBinding(flippedDepth(ctx), 0, 0),
+				List.of(), List.of(), EngineSlots.PER_VERTEX_IDS, 0);
+			GbufferPlans.Plan plan = new GbufferPlans.Plan() {
+				@Override
+				public GbufferPlans.Variant variant(PassKind kind, GbufferPhase phase, GbufferMapping.Domain domain) {
+					return variant;
+				}
+
+				@Override
+				public String location() {
+					return "ids_compact";
+				}
+
+				@Override
+				public String reason(PassKind kind, GbufferPhase phase, GbufferMapping.Domain domain) {
+					return "";
+				}
+			};
+			GbufferDelegate delegate = new GbufferDelegate(GbufferPlans.forTestLayouts(Map.of("gbuffers_ids",
+				Map.of(GbufferPlans.layoutKey(new int[] {16}), plan))), new Frame(0));
+			GbufferDelegate previous = GbufferDelegate.active();
+			try {
+				GbufferDelegate.install(delegate);
+				assertTrue(GbufferDelegate.activeReadsVertexIds());
+				delegate.publishVertexIds(ia.vertexBuffer(), mixedRanges, DEFAULTS);
+				delegate.publishVertexIds(ic.vertexBuffer(), uniformRanges, DEFAULTS);
+				delegate.publishVertexIds(id.vertexBuffer(), defaultRanges, DEFAULTS);
+
+				long target = MetalBridge.newTexture(ctx, GpuFormat.RGBA8_UNORM, size, size, false);
+				try {
+					MetalBridge.renderBegin(enc, new long[] {target}, new float[][] {{0, 0, 0, 1}}, 0, false, 0.0f,
+						size, size);
+					delegate.begin(enc, false);
+					drawStaged(delegate, enc, ia);
+					drawStaged(delegate, enc, ib);
+					drawStaged(delegate, enc, ic);
+					drawStaged(delegate, enc, id);
+					MetalBridge.endEncoders(enc);
+					MetalBridge.commitAndWait(enc);
+					byte[] pixels = new byte[size * size * 4];
+					assertTrue(ShaderNative.textureRead(ctx, target, 0, 0, 0, 0, 0, size, size, 1, pixels,
+						(long) size * 4, (long) size * size * 4), "texture read failed");
+					assertIdsAt(pixels, size, 1, 1, IDS_A, "compact submit A (baseVertex > 0)");
+					assertIdsAt(pixels, size, 5, 5, IDS_B, "compact submit B (baseVertex > 0)");
+					assertIdsAt(pixels, size, 6, 1, IDS_C, "inline uniform submit C");
+					assertIdsAt(pixels, size, 1, 5, DEFAULTS, "omitted all-default submit D");
+				} finally {
+					MetalBridge.release(target);
+				}
+				delegate.close();
+				assertTrue(!GbufferDelegate.activeReadsVertexIds(), "closed delegate must report activeReadsVertexIds=false");
+			} finally {
+				GbufferDelegate.install(previous);
+				delegate.close();
+			}
+		} finally {
+			mixedStaged.close();
+			uniformStaged.close();
+			defaultStaged.close();
+		}
+	}
+
 	/** One submit: the ids are requested for {@code draw} at staging offset {@code at}; three vertices follow. */
 	private static long submit(StagedVertexBuffer buffer, EntityCapture.Ranges ranges, Draw draw, int[] ids, long at,
 			float[] corners) {

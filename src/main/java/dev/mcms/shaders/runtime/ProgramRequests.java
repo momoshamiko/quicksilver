@@ -66,6 +66,8 @@ public final class ProgramRequests {
 	private static final Logger LOG = LoggerFactory.getLogger("Quicksilver");
 	/** The QsDraw member that flags a draw with no per-vertex id records (ProgramRequest.PerVertexIds). */
 	public static final String DRAW_IDS_DEFAULT = "qsIdsDefault";
+	/** The QsDraw member holding the compact per-vertex id side buffer's first vertex index (ProgramRequest.PerVertexIds). */
+	public static final String DRAW_IDS_BASE = "qsIdsBase";
 	/** The per-entity id names a gbuffers program declares; such a program reads E4-D's side buffer at {@code [[vertex_id]]}. */
 	private static final Pattern PER_VERTEX_ID_NAMES = Pattern.compile("\\b(entityId|blockEntityId|currentRenderedItemId)\\b");
 	/** The entity overlay name a gbuffers program declares; such a program reads the overlay texture (ProgramRequest.OverlayColor). */
@@ -92,8 +94,10 @@ public final class ProgramRequests {
 		new Std140.Member("colorModulator", "vec4"),
 		// E6-atlassize: the size in pixels of the atlas the draw binds as its main texture, (0, 0) when none (Iris, OptiFine).
 		new Std140.Member("atlasSize", "ivec2"),
-		// 2026-11-14 (E4-D): non-zero for a draw with no per-vertex id records; the vertex prologue then reads record 0.
-		new Std140.Member(DRAW_IDS_DEFAULT, "int")));
+		// 2026-11-14 (E4-D): non-zero for a draw with no per-vertex id records (or an inline uniform record); the vertex prologue then reads record 0.
+		new Std140.Member(DRAW_IDS_DEFAULT, "int"),
+		// First vertex index covered by the compact per-vertex id side buffer (subtracted from vertex_id when qsIdsDefault == 0).
+		new Std140.Member(DRAW_IDS_BASE, "int")));
 
 	/**
 	 * {@link #PASS_BLOCK} as it was before E4, plus {@code atlasSize} (E6-atlassize). The full-screen family keeps it: its
@@ -570,7 +574,8 @@ public final class ProgramRequests {
 			alphaTest = new ProgramRequest.AlphaTest(configured != null ? configured.func() : "GEQUAL", "alphaTestRef");
 		}
 		ProgramRequest.PerVertexIds perVertexIds = PER_VERTEX_ID_NAMES.matcher(all).find()
-			? new ProgramRequest.PerVertexIds(EngineSlots.PER_VERTEX_IDS, DRAW_BLOCK.name(), DRAW_IDS_DEFAULT) : null;
+			? new ProgramRequest.PerVertexIds(EngineSlots.PER_VERTEX_IDS, DRAW_BLOCK.name(), DRAW_IDS_DEFAULT,
+				DRAW_IDS_BASE) : null;
 		// The overlay texture takes the next free texture index: the translator binds arg_ovl there (OverlayColor).
 		ProgramRequest.OverlayColor overlayColor = OVERLAY_NAME.matcher(all).find()
 			? new ProgramRequest.OverlayColor(slot) : null;

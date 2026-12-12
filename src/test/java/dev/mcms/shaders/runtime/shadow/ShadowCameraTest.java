@@ -245,4 +245,57 @@ class ShadowCameraTest {
 		camera.configure(new ShadowCamera.Settings(1024, 0f, 160f, 2f, -1f, 0f));
 		assertEquals(-1f, camera.cullRadius(), TOL);
 	}
+
+	@Test
+	void entityShadowDistanceMulDefaultsToOneAndTracksCullRadiusWithoutExtraMargin() {
+		assertEquals(1.0f, ShadowCamera.Settings.DEFAULTS.entityDistanceMul(), 0f);
+		ShadowCamera camera = new ShadowCamera();
+		// Default distanceRenderMul = -1 -> unlimited (-1) with no fade margin.
+		assertEquals(-1f, camera.entityCullRadius(), 0f);
+		assertEquals(-1f, camera.effectiveEntityCullRadius(), 0f);
+
+		// distanceRenderMul = 0.5, entityShadowDistanceMul = 1.0 -> exact terrain cullRadius, no extra margin.
+		camera.configure(new ShadowCamera.Settings(1024, 0f, 160f, 2f, 0.5f, 0f));
+		assertEquals(80f, camera.entityCullRadius(), TOL);
+		assertEquals(80f, camera.effectiveEntityCullRadius(), TOL);
+	}
+
+	@Test
+	void entityShadowDistanceMulScalesBaseDistanceAndAddsFadeMarginOnlyWhenScaled() {
+		ShadowCamera camera = new ShadowCamera();
+		// Without shadowDistanceRenderMul: scales shadowDistance directly and adds 2-block fade margin.
+		camera.configure(ShadowCamera.Settings.of(Map.of(
+			"shadowDistance", new ConstValue("float", List.of(160.0)),
+			"entityShadowDistanceMul", new ConstValue("float", List.of(0.125))), 0f));
+		assertEquals(-1f, camera.cullRadius(), 0f);
+		assertEquals(20f, camera.entityCullRadius(), TOL);
+		assertEquals(22f, camera.effectiveEntityCullRadius(), TOL);
+
+		// With shadowDistanceRenderMul > 0: scales cullRadius = shadowDistance * shadowDistanceRenderMul.
+		camera.configure(ShadowCamera.Settings.of(Map.of(
+			"shadowDistance", new ConstValue("float", List.of(160.0)),
+			"shadowDistanceRenderMul", new ConstValue("float", List.of(0.5)),
+			"entityShadowDistanceMul", new ConstValue("float", List.of(0.25))), 0f));
+		assertEquals(80f, camera.cullRadius(), TOL);
+		assertEquals(20f, camera.entityCullRadius(), TOL);
+		assertEquals(22f, camera.effectiveEntityCullRadius(), TOL);
+
+		// At documented minimum 0.01: still scales and adds fade margin.
+		camera.configure(ShadowCamera.Settings.of(Map.of(
+			"shadowDistance", new ConstValue("float", List.of(100.0)),
+			"entityShadowDistanceMul", new ConstValue("float", List.of(0.01))), 0f));
+		assertEquals(1f, camera.entityCullRadius(), TOL);
+		assertEquals(3f, camera.effectiveEntityCullRadius(), TOL);
+	}
+
+	@Test
+	void entityShadowDistanceMulBelowMinimumOrNonFiniteDisablesWithoutMargin() {
+		ShadowCamera camera = new ShadowCamera();
+		for (float mul : new float[] { 0.0099f, 0f, -0.5f, Float.NaN, Float.NEGATIVE_INFINITY, Float.POSITIVE_INFINITY }) {
+			camera.configure(new ShadowCamera.Settings(1024, 0f, 160f, 2f, 1f, 0f, 0.05f, 256f,
+				ShadowCulling.TRUE, 160f, mul));
+			assertEquals(0f, camera.entityCullRadius(), 0f, "mul=" + mul);
+			assertEquals(0f, camera.effectiveEntityCullRadius(), 0f, "mul=" + mul + " must have no extra margin");
+		}
+	}
 }

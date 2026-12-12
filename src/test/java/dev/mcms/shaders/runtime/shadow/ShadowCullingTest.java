@@ -45,5 +45,19 @@ class ShadowCullingTest {
 	@Test
 	void theSixArgumentSettingsKeepTheDefaultCulling() {
 		assertEquals(ShadowCulling.TRUE, new ShadowCamera.Settings(1024, 0f, 160f, 2f, -1f, 0f).culling());
+		assertEquals(1.0f, new ShadowCamera.Settings(1024, 0f, 160f, 2f, -1f, 0f).entityDistanceMul(), 0f);
+	}
+
+	@Test
+	void entityShadowDistanceMulAppliesEvenWhenShadowCullingIsFalse() {
+		ShadowCamera camera = new ShadowCamera();
+		camera.configure(ShadowCamera.Settings.of(Map.of(
+			"shadowDistance", new ConstValue("float", List.of(128.0)),
+			"shadowDistanceRenderMul", new ConstValue("float", List.of(1.0)),
+			"entityShadowDistanceMul", new ConstValue("float", List.of(0.5))),
+			0f, ShadowCulling.FALSE));
+		assertEquals(-1f, camera.cullRadius(), 0f);
+		assertEquals(64f, camera.entityCullRadius(), 1e-4f);
+		assertEquals(66f, camera.effectiveEntityCullRadius(), 1e-4f);
 	}
 }

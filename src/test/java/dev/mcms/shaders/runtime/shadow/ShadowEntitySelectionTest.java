@@ -1,6 +1,7 @@
 // Quicksilver: original code (ADR 0006), Apache-2.0.
 package dev.mcms.shaders.runtime.shadow;
 
+import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
@@ -111,5 +112,83 @@ final class ShadowEntitySelectionTest {
 		assertTrue(ShadowEntitySelection.mayKeep(false, true, false), "the player is never pre-filtered");
 		assertTrue(ShadowEntitySelection.mayKeep(false, false, true), "the vehicle is never pre-filtered");
 		assertFalse(ShadowEntitySelection.mayKeep(false, false, false), "a plain entity is pre-filtered with entities off");
+	}
+
+	@Test
+	void primitiveKeepMatchesRecordKeepExhaustively() {
+		boolean[] flags = {false, true};
+		double[] distances = {0.0, 25.0, 100.0, 100.01};
+		double[] radii = {-1.0, 0.0, 10.0};
+		for (boolean inFrustum : flags) {
+			for (boolean carries : flags) {
+				for (boolean camEntity : flags) {
+					for (boolean localPlayer : flags) {
+						for (boolean entities : flags) {
+							for (boolean player : flags) {
+								for (double distSq : distances) {
+									var facts = new ShadowEntitySelection.Facts(inFrustum, carries, camEntity, localPlayer, distSq);
+									for (double radius : radii) {
+										assertEquals(
+											ShadowEntitySelection.keep(facts, entities, player, radius),
+											ShadowEntitySelection.keep(inFrustum, carries, camEntity, localPlayer, distSq,
+												entities, player, radius),
+											() -> "mismatch for " + facts + " radius=" + radius);
+									}
+								}
+							}
+						}
+					}
+				}
+			}
+		}
+	}
+
+	@Test
+	void aabbDistanceSquaredCoversInsideEdgeOutsideLargeAndDegenerateBoxes() {
+		// Point inside the box: 0.
+		assertEquals(0.0, ShadowEntitySelection.aabbDistanceSquared(-2, 0, -2, 2, 4, 2, 0, 2, 0), 0.0);
+		// Point on a face/corner: 0.
+		assertEquals(0.0, ShadowEntitySelection.aabbDistanceSquared(-2, 0, -2, 2, 4, 2, 2, 4, -2), 0.0);
+		// Outside on a single axis: 3^2 = 9.
+		assertEquals(9.0, ShadowEntitySelection.aabbDistanceSquared(10, 0, 0, 14, 4, 4, 7, 2, 2), 1e-12);
+		// Outside on all three axes: 3^2 + 4^2 + 12^2 = 169.
+		assertEquals(169.0, ShadowEntitySelection.aabbDistanceSquared(3, 4, 12, 5, 6, 14, 0, 0, 0), 1e-12);
+		// Large entity whose center is at x = 25 (outside radius 20) but closest edge is at x = 18 (inside radius 20).
+		double edgeDistSq = ShadowEntitySelection.aabbDistanceSquared(18, -2, -2, 32, 6, 2, 0, 0, 0);
+		assertEquals(18.0 * 18.0, edgeDistSq, 1e-12);
+		assertTrue(ShadowEntitySelection.withinDistance(25.0 * 25.0, edgeDistSq, 20.0));
+		assertFalse(ShadowEntitySelection.withinDistance(25.0 * 25.0, edgeDistSq, 17.5));
+		// Degenerate inverted box or NaN stays conservative (0.0).
+		assertEquals(0.0, ShadowEntitySelection.aabbDistanceSquared(5, 0, 0, 2, 4, 4, 100, 0, 0), 0.0);
+		assertEquals(0.0, ShadowEntitySelection.aabbDistanceSquared(Double.NaN, 0, 0, 2, 4, 4, 100, 0, 0), 0.0);
+	}
+
+	@Test
+	void withinDistanceHandlesUnlimitedZeroAndPositiveRadii() {
+		assertTrue(ShadowEntitySelection.withinDistance(1e9, 1e9, -1.0), "negative radius disables distance cull");
+		assertFalse(ShadowEntitySelection.withinDistance(0.0, 0.0, 0.0), "zero radius disables non-player shadows even at distance 0");
+		assertTrue(ShadowEntitySelection.withinDistance(100.0, 100.0, 10.0), "exact boundary is kept");
+		assertFalse(ShadowEntitySelection.withinDistance(100.01, 100.01, 10.0), "outside boundary is dropped");
+		assertTrue(ShadowEntitySelection.withinDistance(400.0, 81.0, 10.0), "AABB edge inside keeps large entity");
+	}
+
+	@Test
+	void playerAndVehicleAreExemptFromSmallOrZeroEntityShadowDistanceMul() {
+		double terrainCull = 128.0;
+		// Pack sets entityShadowDistanceMul = 0.0 (disabled) or small (3.2 blocks) while player in 3rd person is 4 blocks away.
+		for (double entityCull : new double[] {0.0, 3.2}) {
+			double playerRadius = ShadowEntitySelection.activeCullRadius(true, false, terrainCull, entityCull);
+			double vehicleRadius = ShadowEntitySelection.activeCullRadius(false, true, terrainCull, entityCull);
+			double mobRadius = ShadowEntitySelection.activeCullRadius(false, false, terrainCull, entityCull);
+			assertEquals(terrainCull, playerRadius, 0.0);
+			assertEquals(terrainCull, vehicleRadius, 0.0);
+			assertEquals(entityCull, mobRadius, 0.0);
+
+			// At 4 blocks (distSq = 16): player and mount stay kept; plain mob is dropped.
+			assertTrue(ShadowEntitySelection.keep(true, false, true, true, 16.0, true, true, playerRadius));
+			assertTrue(ShadowEntitySelection.keep(false, true, false, false, 16.0, false, true, vehicleRadius));
+			assertFalse(ShadowEntitySelection.withinDistance(16.0, 16.0, mobRadius));
+			assertFalse(ShadowEntitySelection.keep(true, false, false, false, 16.0, true, true, mobRadius));
+		}
 	}
 }
