@@ -46,6 +46,7 @@ import java.util.Optional;
 import java.util.Set;
 import java.util.TreeMap;
 import java.util.TreeSet;
+import java.util.WeakHashMap;
 import java.util.Collections;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CompletionException;
@@ -753,21 +754,23 @@ public final class GbufferPlans implements AutoCloseable {
 	private final Map<Integer, String> colorFormats;
 	private final Map<String, Map<String, Plan>> plans;
 	private final List<Long> owned;
-	private final List<CopyRef> copyRefs;
+	private final Collection<CopyRef> copyRefs;
 	private final boolean servesWorld;
 	/** The shadow pass's attachment layout (E5) and the shadowcolor formats its attachments take. */
 	private final PhaseLayout shadowLayout;
 	private final Map<Integer, String> shadowFormats;
 	/** The build's measurements; null for a test-only plans object. */
 	private final @Nullable Stats stats;
+	/** The finished build, which plans the pipelines made after it ({@link #planLate}); null for a test-only plans object. */
+	private final @Nullable Builder builder;
 	private boolean closed;
 
 	private GbufferPlans(long ctx, PhaseLayout[][] layouts, int[][] targets, int[][] feedback, int[][] reads,
 			int[][] sampled, int[][] mipReads, int[] shadowMipReads, int[][] depthReads, boolean shadowWritesSideEffects,
 			int shadowPipelineCount, Map<Integer, String> colorFormats,
-			Map<String, Map<String, Plan>> plans, List<Long> owned, List<CopyRef> copyRefs, boolean servesWorld,
+			Map<String, Map<String, Plan>> plans, List<Long> owned, Collection<CopyRef> copyRefs, boolean servesWorld,
 			PhaseLayout shadowLayout, Map<Integer, String> shadowFormats, @Nullable Stats stats,
-			List<Map<String, Integer>> programGroups) {
+			List<Map<String, Integer>> programGroups, @Nullable Builder builder) {
 		this.ctx = ctx;
 		this.layouts = layouts;
 		this.targets = targets;
@@ -788,6 +791,7 @@ public final class GbufferPlans implements AutoCloseable {
 		this.shadowLayout = shadowLayout;
 		this.shadowFormats = shadowFormats;
 		this.stats = stats;
+		this.builder = builder;
 	}
 
 	/** The Metal context this was built on (the delegate makes the clouds' texel-buffer views on it). */
@@ -1433,6 +1437,19 @@ public final class GbufferPlans implements AutoCloseable {
 		return key.toString();
 	}
 
+	/**
+	 * Plans a game pipeline made after this was built (ADR 0017): Minecraft 26.4 makes the pipelines of a mod's own entity
+	 * variants at their first draw, so no list of the load holds them. It draws with its own shader in every phase, as any
+	 * pipeline with a name the mapping does not know, and nothing in the shadow pass. It takes no pack program, so everything
+	 * the install read from the built programs (the targets, mip levels and depth textures they sample, the shadow side
+	 * effects) stays true. Render thread, outside a pass: {@code copier} compiles its copies at once.
+	 */
+	void planLate(RenderPipeline game, GameCopier copier) {
+		if (this.builder != null && !this.closed) {
+			this.builder.planLate(game, copier);
+		}
+	}
+
 	/** Releases every pipeline state and depth state this built. Idempotent. */
 	@Override
 	public void close() {
@@ -1499,7 +1516,7 @@ public final class GbufferPlans implements AutoCloseable {
 		}
 		return new GbufferPlans(0, layouts, targets, feedback, reads, reads, reads, new int[0],
 			depthReadMasks(plansByName), true, 0, Map.of(), new HashMap<>(plansByName),
-			new ArrayList<>(), new ArrayList<>(), true, PhaseLayout.ofShadow(Set.of()), Map.of(), null, programGroups);
+			new ArrayList<>(), new ArrayList<>(), true, PhaseLayout.ofShadow(Set.of()), Map.of(), null, programGroups, null);
 	}
 
 	/**
@@ -1553,7 +1570,7 @@ public final class GbufferPlans implements AutoCloseable {
 		private final Map<Integer, Boolean> mipmaps;
 		private final ShadowTargets shadowTargets;
 		private final Map<String, ResolvedProgram> runnable;
-		private final GameCopier copier;
+		private GameCopier copier;
 		private final PhaseLayout[][] layouts = new PhaseLayout[GbufferPhase.values().length][];
 		private final int[][] targets = new int[GbufferPhase.values().length][];
 		/** The attachment group of each (phase, program) a phase's programs split into ({@link #groupOf}). */
@@ -1887,6 +1904,17 @@ public final class GbufferPlans implements AutoCloseable {
 		 * different program.
 		 */
 		void plan(RenderPipeline game) {
+			plan(game, false);
+		}
+
+		/** {@link GbufferPlans#planLate}: the finished maps are the plans' own, so what this adds is theirs. */
+		void planLate(RenderPipeline game, GameCopier renderCopier) {
+			this.copier = renderCopier;
+			plan(game, true);
+		}
+
+		/** {@code late}: the build is finished, so no pack program is looked up and each phase takes the game's own shader. */
+		private void plan(RenderPipeline game, boolean late) {
 			String name = game.getLocation().toString();  // the full identifier: the plan's key (planOf)
 			String location = GbufferMapping.locationOf(game.getLocation().getPath());
 			VertexFormat format = game.getVertexFormatBindings().isEmpty() ? null : game.getVertexFormatBinding(0);
@@ -1901,14 +1929,16 @@ public final class GbufferPlans implements AutoCloseable {
 					if (!contains(GbufferMapping.phases(kind, location), phase)) {
 						continue;
 					}
-					PackVariant glintOverlay = combinedGlint && format != null
+					PackVariant glintOverlay = combinedGlint && format != null && !late
 						? firstGlintOverlay(phase, game, format, topology) : null;
 					for (GbufferMapping.Domain domain : GbufferMapping.Domain.values()) {
-						Optional<GbufferMapping.Row> row = GbufferMapping.row(kind, phase, location, domain, blends);
+						Optional<GbufferMapping.Row> row = late ? Optional.empty()
+							: GbufferMapping.row(kind, phase, location, domain, blends);
 						// A location the table does not name (the screen effects, item_cutout, ...) has no pack program
 						// chain, but its geometry still draws in the phases above: a game variant must be built for every
 						// one of them, or the draw drops (minecraft:pipeline/item_cutout did, log 2026-11-14-e4-preview2).
-						Found found = row.isEmpty() ? new Found(null, "the location names no pack program")
+						Found found = late ? new Found(null, "the game made it after the set was built")
+							: row.isEmpty() ? new Found(null, "the location names no pack program")
 							: format == null && isClouds(game) ? firstClouds(row.get(), phase, topology, game)
 							: format == null ? new Found(null, "the game pipeline has no vertex format")
 							: firstPack(row.get(), phase, game, format, topology, combinedGlint, glintOverlay);
@@ -1947,8 +1977,8 @@ public final class GbufferPlans implements AutoCloseable {
 			// kind's row (PlanImpl.variant ignores the phase for this kind). A location with no shadow row, or no shadow
 			// program that builds, draws nothing in the shadow pass: the game's own shader never draws into the shadow maps.
 			for (GbufferMapping.Domain domain : GbufferMapping.Domain.values()) {
-				Optional<GbufferMapping.Row> shadowRow = GbufferMapping.row(PassKind.SHADOW, GbufferPhase.OPAQUE, location,
-					domain, blends);
+				Optional<GbufferMapping.Row> shadowRow = late ? Optional.empty()
+					: GbufferMapping.row(PassKind.SHADOW, GbufferPhase.OPAQUE, location, domain, blends);
 				Found found = shadowRow.isEmpty() ? new Found(null, "the location names no shadow program")
 					: format == null ? new Found(null, "the game pipeline has no vertex format")
 					: firstShadow(shadowRow.get(), game, format, topology);
@@ -2196,7 +2226,7 @@ public final class GbufferPlans implements AutoCloseable {
 					// oit_depth_bounds_cull.fsh, oit_composite.fsh), which Metal rejects when depthAttachmentPixelFormat is
 					// Invalid; they never draw in depthless passes.
 					boolean needsNoDepth = inputs == 0 && !game.getShaderDefines().flags().contains(OIT_TRANSMITTANCE);
-					CopyRef ref = new CopyRef(sharedCopy(key, game, formats, sfx), formats,
+					CopyRef ref = new CopyRef(sharedCopy(game, formats, sfx), formats,
 						subpassFor(sfx, formats, true, inputs),
 						needsNoDepth ? subpassFor(sfx, formats, false, inputs) : null);
 					ref.compiled = compileCopy(this.copier, ref.request, ref.withDepthSubpass, ref.formats);
@@ -2529,8 +2559,7 @@ public final class GbufferPlans implements AutoCloseable {
 			return new GbufferPlans(this.ctx, this.layouts, this.targets, this.feedback, this.reads, pipelineReads(false),
 				pipelineReads(true), shadowLevelReads(), depthReadMasks(this.plans), shadowWritesSideEffects(),
 				shadowPipelineCount(), this.colorFormats, this.plans, this.owned,
-				new ArrayList<>(this.copies.values()), this.servesWorld, this.shadowLayout, this.shadowFormats, stats,
-				programGroups);
+				this.copies.values(), this.servesWorld, this.shadowLayout, this.shadowFormats, stats, programGroups, this);
 		}
 
 		/**
@@ -2776,21 +2805,20 @@ public final class GbufferPlans implements AutoCloseable {
 	}
 
 	/**
-	 * Every build's copies of this session, by key (E8; plan.md E6, "Known item"): the game's pipeline cache keys a compiled
-	 * pipeline by the pipeline object, so a later build (a pack switch, an option change, the reload key) that asks for an
-	 * equal copy gets the same object, and with it the cache's compiled pipeline, instead of a new object that the cache would
-	 * keep until the next resource reload. Bounded by the game's pipelines times their format lists. An entry belongs to the
-	 * game pipeline it was made from: another object under the same key (a mod's pipeline that reuses a name) gets its own copy.
+	 * Every build's copies, by game pipeline and then by format list (E8; plan.md E6, "Known item"): the game's pipeline cache
+	 * keys a compiled pipeline by the pipeline object, so a later build (a pack switch, an option change, the reload key) that
+	 * asks for an equal copy gets the same object, and with it the cache's compiled pipeline, instead of a new object that the
+	 * cache would keep until the next resource reload. A copy belongs to the game pipeline object it was made from, whatever its
+	 * name, and is held no longer than that object: a mod can make pipelines for as long as the game runs (ADR 0017).
 	 */
-	private static final ConcurrentHashMap<String, SharedCopy> SHARED_COPIES = new ConcurrentHashMap<>();
+	private static final Map<RenderPipeline, Map<String, RenderPipeline>> SHARED_COPIES = new WeakHashMap<>();
 
-	private record SharedCopy(RenderPipeline game, RenderPipeline copy) {
-	}
-
-	/** The session's copy of {@code game} for {@code key}, made once ({@link #copyWithTargets}); any thread. */
-	static RenderPipeline sharedCopy(String key, RenderPipeline game, GpuFormat[] formats, String suffix) {
-		return SHARED_COPIES.compute(key, (unused, old) -> old != null && old.game() == game ? old
-			: new SharedCopy(game, copyWithTargets(game, formats, suffix))).copy();
+	/** The copy of {@code game} for {@code suffix}, which names its formats, made once ({@link #copyWithTargets}); any thread. */
+	static RenderPipeline sharedCopy(RenderPipeline game, GpuFormat[] formats, String suffix) {
+		synchronized (SHARED_COPIES) {
+			return SHARED_COPIES.computeIfAbsent(game, unused -> new HashMap<>())
+				.computeIfAbsent(suffix, unused -> copyWithTargets(game, formats, suffix));
+		}
 	}
 
 	/**

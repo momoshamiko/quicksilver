@@ -16,6 +16,8 @@
 		"EngineUnderwaterOverlayMixin",
 		"EngineShadowFrameMixin",
 		"EngineLevelChunkSamplerAccessor",
+		"EnginePipelineCacheAccessor",
+		"EngineRenderSystemAccessor",
 		"EngineLevelPhaseMixin",
 		"EngineShadowEntitiesMixin",
 		"EngineLevelTransparencyMixin",

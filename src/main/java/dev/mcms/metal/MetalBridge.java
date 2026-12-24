@@ -379,6 +379,16 @@ public final class MetalBridge {
 		return backendPipeline instanceof MetalPipeline p ? p.vertexStrides : null;
 	}
 
+	/**
+	 * The polygon fill mode of a bound backend pipeline ({@code true} for wireframe), or {@code planned} when the caller
+	 * passed no Metal pipeline. Two game pipelines can share one location and vertex layout while differing in
+	 * {@code PolygonMode} (ADR 0016), so redirected draws take wireframe from the bound pipeline rather than the single
+	 * planned variant.
+	 */
+	public static boolean pipelineWireframe(@Nullable Object backendPipeline, boolean planned) {
+		return backendPipeline instanceof MetalPipeline p ? p.wireframe : planned;
+	}
+
 	/** Whether a render pass is open on encoder. */
 	public static boolean inRenderPass(Object encoder) {
 		return ((MetalEncoder) encoder).inRenderPass();

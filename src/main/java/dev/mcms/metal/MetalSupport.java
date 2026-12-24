@@ -18,8 +18,8 @@ import org.slf4j.LoggerFactory;
 /**
  * Whether Metal can draw the game here. Minecraft tries its next backend only when one throws a BackendCreationException
  * (Minecraft.<init>, javap of the 26.3 client); anything else ends the start. So Quicksilver offers Metal only where it can run:
- * on macOS 15 or newer on Apple silicon (libmcmsmetal.dylib is arm64 and built for macOS 15), and not next to Iris, which draws
- * only through OpenGL and casts the device's backend to OpenGL's (IrisRenderSystem.getGlDevice in Iris 1.11.7). Elsewhere
+ * on macOS 15 or newer on Apple silicon (libmcmsmetal.dylib is arm64 and built for macOS 15), and not next to Iris.
+ * Iris's Vulkan support does not make it compatible with Quicksilver's native Metal backend. Elsewhere
  * PreferredGraphicsApiMixin leaves the game's backend list as it is, and the game starts as without Quicksilver.
  */
 public final class MetalSupport {
@@ -138,7 +138,7 @@ public final class MetalSupport {
 					case NOT_MACOS -> "Metal runs only on macOS, and this is " + name;
 					case NOT_APPLE_SILICON -> "its Metal library is for Apple silicon, and this Java runs on " + arch;
 					case MACOS_TOO_OLD -> "it needs macOS 15 or newer, and this is macOS " + version;
-					case IRIS -> "Iris is installed, and Iris draws only through OpenGL (for shader packs on Metal, remove Iris: Quicksilver draws them itself)";
+					case IRIS -> "Iris is installed. Remove Iris to use Quicksilver's Metal renderer and shaders.";
 				};
 				LOG.info("Quicksilver: Metal stays off, so the game starts with its own graphics backends: {}", why);
 			}

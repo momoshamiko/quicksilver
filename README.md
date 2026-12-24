@@ -11,13 +11,13 @@ Source: this is the folder `mod/mcms-metal` of the MC Metal Shaders development 
 is public at https://github.com/momoshamiko/quicksilver, one snapshot per released jar. Paths below that start with
 `docs/`, `bench/`, `results/` or `vendor/`, and the `RIL-` issue numbers, point into that repository and its tracker.
 
-`.github/workflows/build.yml` builds each release jar on GitHub Actions from tag `v<version>`. The Modrinth file is
+`.github/workflows/build.yml` builds each release jar on GitHub Actions from tag `v<version>`. The CurseForge file is
 that release asset, and its `SHA256SUMS` gives the jar's hash (the packed `natives/libmcmsmetal.dylib` hash sits in
 `libmcmsmetal.dylib.sha256`).
 
 Names: the public name is Quicksilver (chosen 2026-10-16). Players see it as the mod id `quicksilver`, the shown
 name "Quicksilver", the jar `quicksilver-<version>.jar`, the driver string in the game's log ("Using graphics backend Metal,
-using drivers: Quicksilver 0.3.3 (from mcopt 0.3.0-alpha.2)") and the MSL cache folder `<game dir>/quicksilver/`.
+using drivers: Quicksilver 0.3.4 (from mcopt 0.3.0-alpha.2)") and the MSL cache folder `<game dir>/quicksilver/`.
 The project's internal name stays where players choose nothing: this folder, the package `dev.mcms.metal`, the
 `-Dmcms.metal.*` properties, the mixin config `mcms-metal.mixins.json`, the native library `libmcmsmetal.dylib`, and the
 `mcms-metal` tag at the start of the backend's log lines and error messages (bench scripts such as `bench/soak_check.py`
@@ -41,7 +41,7 @@ Needs macOS on Apple silicon, JDK 25 and Xcode's command line tools (`clang`):
 
 In the development repository: `cd mod/mcms-metal && JAVA_HOME=$PWD/../../.tools/jdk-25/Contents/Home ./gradlew build`.
 Gradle fetches the mixin targets (Sodium 0.9.4+mc26.4, Distant Horizons 3.4.1 compile-only) from Modrinth's Maven by version id; they
-are compile-only and do not ship in the jar. The jar (`build/libs/quicksilver-0.3.3.jar`) packs `natives/libmcmsmetal.dylib`
+are compile-only and do not ship in the jar. The jar (`build/libs/quicksilver-0.3.4.jar`) packs `natives/libmcmsmetal.dylib`
 (built by `clang` from `src/main/native/mcmetal.m` and `mcshaders.m`), `LICENSE` and `NOTICE`.
 
 ## Settings
@@ -105,8 +105,8 @@ under water.
 Minecraft 26.4 tries the next backend in its list only when one throws a `BackendCreationException` (`Minecraft.<init>`, javap
 of the client jar); any other throwable ends the start. So Quicksilver offers Metal only where it can run (`MetalSupport`,
 decided once at preLaunch): macOS 15 or newer (`os.version`) on Apple silicon (`os.arch` `aarch64`), because
-`libmcmsmetal.dylib` is built for arm64 and macOS 15, and not while Iris is installed (in either of its modes), because Iris
-draws only through OpenGL and casts the device's backend to OpenGL's (`IrisRenderSystem.getGlDevice`). Elsewhere
+`libmcmsmetal.dylib` is built for arm64 and macOS 15. Quicksilver also stays off when Iris is installed, even if Iris uses
+Vulkan. Remove Iris to use Quicksilver's native Metal renderer and built-in shader engine. Otherwise
 `PreferredGraphicsApiMixin` leaves the list as it is, the game starts as without Quicksilver, and one line says why
 (`Quicksilver: Metal stays off, so the game starts with its own graphics backends: ...`). Where Metal is offered and the device
 still cannot be made, for example when the library does not load, `MetalBackend.createDevice` turns the error into a

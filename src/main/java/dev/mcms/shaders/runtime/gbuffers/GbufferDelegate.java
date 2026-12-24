@@ -1,6 +1,7 @@
 // Quicksilver: original code (ADR 0006), Apache-2.0.
 package dev.mcms.shaders.runtime.gbuffers;
 
+import com.mojang.blaze3d.pipeline.RenderPipeline;
 import com.mojang.renderpearl.api.buffers.GpuBuffer;
 import com.mojang.renderpearl.api.buffers.GpuBufferSlice;
 import com.mojang.renderpearl.api.pipeline.BindGroupLayout;
@@ -27,6 +28,7 @@ import java.nio.IntBuffer;
 import java.util.ArrayList;
 import java.util.IdentityHashMap;
 import java.util.List;
+import java.util.function.Function;
 import org.joml.Matrix3f;
 import org.joml.Matrix4f;
 import org.jspecify.annotations.Nullable;
@@ -376,6 +378,8 @@ public final class GbufferDelegate implements PassDelegate {
 	private GbufferPlans.@Nullable GameVariant game;
 	/** The depth binding of the current game pipeline. */
 	private GbufferPlans.@Nullable DepthBinding gameDepth;
+	/** Whether the current redirected bind uses wireframe fill (from the bound backend pipeline, else the plan; ADR 0016). */
+	private boolean wireframe;
 	/**
 	 * Per game uniform index of the current pipeline: the slot it binds at, or -1; and its sampler's slot in each stage (-1: the stage
 	 * does not sample through it). The sampler slots are the program's reflection's, per stage (ProgramTranslation.SamplerUse).
@@ -482,6 +486,8 @@ public final class GbufferDelegate implements PassDelegate {
 	private final List<String> uniformNames = new ArrayList<>();
 	/** The game pipelines resolved so far, by backend pipeline object (a switch looks its plan up without allocating). */
 	private final IdentityHashMap<Object, Resolved> resolvedByPipeline = new IdentityHashMap<>();
+	/** The pipelines of this frame that no plan serves ({@link #planMissing}); empty in nearly every frame. */
+	private final List<Missing> missing = new ArrayList<>();
 	/** Every WARN this delegate logged ({@link #warn}); the tests read them through {@link #warnings()}. */
 	private final List<String> warnings = new ArrayList<>();
 	/** Whether the Sodium globals drop was logged (once per set). */
@@ -855,7 +861,7 @@ public final class GbufferDelegate implements PassDelegate {
 			this.uniformNames.add(uniforms.get(i).name());
 		}
 		if (plan == null) {
-			return noPlan(resolved);
+			return noPlan(resolved, backend);
 		}
 		GbufferPlans.Variant variant = plan.variant(this.kind, this.phase, this.domain);
 		if (variant instanceof GbufferPlans.PackVariant pv) {
@@ -867,7 +873,7 @@ public final class GbufferDelegate implements PassDelegate {
 				return dropped();
 			}
 			// A group switch splits the pass first; bindPack then binds the pack once, on the new attachments.
-			return bindPack(enc, pv, this.uniformNames);
+			return bindPack(enc, pv, backend, this.uniformNames);
 		}
 		if (variant instanceof GbufferPlans.GameVariant) {
 			// A game-pipeline variant is compiled for each attachment group: the group the pass has open draws it.
@@ -885,20 +891,71 @@ public final class GbufferDelegate implements PassDelegate {
 	}
 
 	/**
-	 * A pipeline no plan serves: a quiet INFO when its name has a plan under other strides (the install frame's compact
-	 * Sodium meshes), else a WARN. Each is logged once per set.
+	 * A pipeline no plan serves. A game pipeline waits for {@link #planMissing}. Sodium's and Distant Horizons' terrain never
+	 * does, since the engine makes their plans itself: a quiet INFO when the name has a plan under other strides (the install
+	 * frame's compact Sodium meshes), else a WARN. Each is logged once per backend object of this delegate.
 	 */
-	private int @Nullable [] noPlan(Resolved resolved) {
+	private int @Nullable [] noPlan(Resolved resolved, @Nullable Object backend) {
 		if (resolved.claim(DROP_NO_PLAN)) {
-			if (resolved.unplannedStrides) {
+			if (backend != null && resolved.name != null && !resolved.sodiumTerrain && !DistantPipelines.isPipeline(resolved.name)) {
+				this.missing.add(new Missing(backend, resolved));
+			} else if (resolved.unplannedStrides) {
 				info(resolved.name + " has no plan for its vertex strides " + java.util.Arrays.toString(resolved.strides)
 					+ ": its draws are skipped");
 			} else {
-				warn("no plan was built for game pipeline " + resolved.name
-					+ (resolved.strides == null ? "" : " with vertex strides " + java.util.Arrays.toString(resolved.strides)));
+				warnNoPlan(resolved, "");
 			}
 		}
 		return dropped();
+	}
+
+	private void warnNoPlan(Resolved resolved, String failure) {
+		warn("no plan was built for game pipeline " + resolved.name
+			+ (resolved.strides == null ? "" : " with vertex strides " + java.util.Arrays.toString(resolved.strides)) + failure);
+	}
+
+	/**
+	 * Plans the pipelines whose draws found no plan since the last call (ADR 0017); the engine calls it at each frame's start,
+	 * on the render thread and outside a pass, so such a pipeline misses the frame of its first draw and draws from the next one
+	 * on. {@code gameOf} gives the game pipeline of a backend object, or null when the game does not hold it: its draws stay
+	 * dropped, with one WARN for the object.
+	 */
+	public void planMissing(Function<Object, @Nullable RenderPipeline> gameOf, GbufferPlans.GameCopier copier) {
+		if (this.missing.isEmpty()) {
+			return;
+		}
+		long start = System.nanoTime();
+		int plannedCount = 0;
+		for (Missing entry : this.missing) {
+			String failure = "";
+			// One plan serves every compiled object of a pipeline (the game compiles it once per pass layout).
+			if (this.plans.planOf(entry.resolved.name, entry.resolved.strides) == null) {
+				try {
+					RenderPipeline game = gameOf.apply(entry.backend);
+					if (game != null) {
+						this.plans.planLate(game, copier);
+					}
+				} catch (RuntimeException refused) {
+					failure = " (" + refused.getMessage() + ")";
+				}
+			}
+			Resolved planned = resolve(entry.resolved.name, entry.resolved.strides);
+			if (planned.plan == null) {
+				warnNoPlan(entry.resolved, failure);
+			} else {
+				this.resolvedByPipeline.put(entry.backend, planned);
+				plannedCount++;
+			}
+		}
+		this.missing.clear();
+		if (plannedCount > 0) {
+			info(String.format(java.util.Locale.ROOT, "planned %d pipelines the game made after the set was built, in %.1f ms",
+				plannedCount, (System.nanoTime() - start) / 1_000_000.0));
+		}
+	}
+
+	/** A backend pipeline whose draws are dropped until {@link #planMissing} plans it. */
+	private record Missing(Object backend, Resolved resolved) {
 	}
 
 	/** The bit of a variant drop reason: one per (kind, phase, domain) cell. */
@@ -926,6 +983,7 @@ public final class GbufferDelegate implements PassDelegate {
 	private int @Nullable [] dropped() {
 		this.pack = null;
 		this.game = null;
+		this.wireframe = false;
 		return null;
 	}
 
@@ -1031,12 +1089,17 @@ public final class GbufferDelegate implements PassDelegate {
 	 * when the draw is dropped (no QsDh block while the pack runs with Distant Horizons).
 	 */
 	int @Nullable [] bindPack(long enc, GbufferPlans.PackVariant pv, List<String> uniforms) {
+		return bindPack(enc, pv, null, uniforms);
+	}
+
+	private int @Nullable [] bindPack(long enc, GbufferPlans.PackVariant pv, @Nullable Object backend, List<String> uniforms) {
 		this.pack = pv;
 		this.atlasPrimary = atlasName(pv);
 		this.mirrored = mirrorsAtlas(pv);
 		noteUnbound(pv);
 		this.game = null;
 		this.transformsSeen = false;
+		this.wireframe = MetalBridge.pipelineWireframe(backend, pv.wireframe());
 		this.packDepth = bindPackPipeline(enc, pv);
 		int count = uniforms.size();
 		ensureSlots(count);
@@ -1097,7 +1160,7 @@ public final class GbufferDelegate implements PassDelegate {
 		// counter-clockwise front faces into the encoder's clockwise ones (mcmetal.m's openRender sets that winding
 		// for the same reason): the pack bind takes clockwise front faces (back-face culling then culls GL's back
 		// faces), and the game bind keeps clockwise too — no bind leaves a foreign winding behind.
-		MetalBridge.renderPipeline(enc, pv.pipeline(this.hasDepth), depth.state(), pv.cull(), pv.wireframe(),
+		MetalBridge.renderPipeline(enc, pv.pipeline(this.hasDepth), depth.state(), pv.cull(), this.wireframe,
 			depth.biasConstant(), depth.biasSlope(), pv.primitive(), false);
 		return depth;
 	}
@@ -1183,8 +1246,9 @@ public final class GbufferDelegate implements PassDelegate {
 		this.projectionIndex = uniforms.indexOf(PROJECTION);
 		GbufferPlans.DepthBinding depth = gv.depth(this.reversed);
 		this.gameDepth = depth;
+		this.wireframe = MetalBridge.pipelineWireframe(backend, gv.wireframe());
 		// Every bind pins the encoder's clockwise front faces (see bindPack): no bind leaves a foreign winding behind.
-		MetalBridge.renderPipeline(enc, pso, depth.state(), gv.cull(), gv.wireframe(), depth.biasConstant(),
+		MetalBridge.renderPipeline(enc, pso, depth.state(), gv.cull(), this.wireframe, depth.biasConstant(),
 			depth.biasSlope(), gv.primitive(), false);
 		int count = uniforms.size();
 		ensureSlots(count);
@@ -1896,6 +1960,7 @@ public final class GbufferDelegate implements PassDelegate {
 		this.pack = null;
 		this.splitter = null;
 		this.game = null;
+		this.wireframe = false;
 		this.currentResolved = null;
 		// The clouds' game bindings belong to the pass that set them: a later pass binds none, and a pass that sets none
 		// keeps no buffer of a closed pass alive.
@@ -1951,6 +2016,7 @@ public final class GbufferDelegate implements PassDelegate {
 			this.closed = true;
 			this.pack = null;
 			this.game = null;
+			this.wireframe = false;
 			MemoryUtil.nmemFree(this.drawScratch);
 			MemoryUtil.nmemFree(this.projectionScratch);
 			this.vertexIds.close();
@@ -2063,9 +2129,8 @@ public final class GbufferDelegate implements PassDelegate {
 		}
 		if (pv != null || gv != null) {
 			boolean cull = pv != null ? pv.cull() : gv.cull();
-			boolean wire = pv != null ? pv.wireframe() : gv.wireframe();
 			int prim = pv != null ? pv.primitive() : gv.primitive();
-			sb.append(" cull=").append(cull ? 1 : 0).append(" wire=").append(wire ? 1 : 0).append(" prim=").append(prim);
+			sb.append(" cull=").append(cull ? 1 : 0).append(" wire=").append(this.wireframe ? 1 : 0).append(" prim=").append(prim);
 		}
 		sb.append(" hasDepth=").append(this.hasDepth ? 1 : 0).append(" slot26=");
 		DrawLog.appendPush(sb);

@@ -4,6 +4,7 @@ package dev.mcms.shaders.runtime.gbuffers;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNotSame;
+import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertSame;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
@@ -13,6 +14,7 @@ import com.mojang.renderpearl.api.pipeline.ColorTargetState;
 import com.mojang.renderpearl.api.pipeline.DepthStencilState;
 import com.mojang.renderpearl.api.pipeline.PrimitiveTopology;
 import com.mojang.blaze3d.pipeline.RenderPipeline;
+import java.lang.ref.WeakReference;
 import java.util.Optional;
 import net.minecraft.resources.Identifier;
 import org.junit.jupiter.api.Test;
@@ -27,8 +29,12 @@ import org.junit.jupiter.api.Test;
 class GameVariantCopyTest {
 
 	private static RenderPipeline game(ColorTargetState target) {
+		return game("copy_test_game", target);
+	}
+
+	private static RenderPipeline game(String name, ColorTargetState target) {
 		return RenderPipeline.builder()
-			.withLocation(Identifier.fromNamespaceAndPath("minecraft", "pipeline/copy_test_game"))
+			.withLocation(Identifier.fromNamespaceAndPath("minecraft", "pipeline/" + name))
 			.withVertexShader(Identifier.fromNamespaceAndPath("minecraft", "core/position_color"))
 			.withFragmentShader(Identifier.fromNamespaceAndPath("minecraft", "core/position_color"))
 			.withDepthStencilState(DepthStencilState.DEFAULT)
@@ -61,11 +67,29 @@ class GameVariantCopyTest {
 	void aLaterBuildsEqualRequestGetsTheSameCopyObject() {
 		RenderPipeline game = game(ColorTargetState.DEFAULT);
 		GpuFormat[] formats = {GpuFormat.RGBA8_UNORM, GpuFormat.RGBA16_FLOAT};
-		RenderPipeline first = GbufferPlans.sharedCopy("copy-test|shared", game, formats, "/qs_shared");
-		RenderPipeline again = GbufferPlans.sharedCopy("copy-test|shared", game, formats.clone(), "/qs_shared");
+		RenderPipeline first = GbufferPlans.sharedCopy(game, formats, "/qs_shared");
+		RenderPipeline again = GbufferPlans.sharedCopy(game, formats.clone(), "/qs_shared");
 		assertSame(first, again, "a new object would add one more compiled pipeline to the game's cache at each pack switch");
 		RenderPipeline sameName = game(ColorTargetState.DEFAULT);
-		assertNotSame(first, GbufferPlans.sharedCopy("copy-test|shared", sameName, formats, "/qs_shared"),
-			"another game pipeline object under the same key gets its own copy");
+		assertNotSame(first, GbufferPlans.sharedCopy(sameName, formats, "/qs_shared"),
+			"another game pipeline object with the same name gets its own copy");
+		assertSame(first, GbufferPlans.sharedCopy(game, formats, "/qs_shared"), "and does not take the first one's place");
+	}
+
+	@Test
+	void aCopyLivesNoLongerThanItsGamePipeline() throws InterruptedException {
+		// A mod can make pipelines for as long as the game runs (ADR 0017): the session must not hold on to each one.
+		GpuFormat[] formats = {GpuFormat.RGBA8_UNORM, GpuFormat.RGBA16_FLOAT};
+		RenderPipeline game = game("copy_test_short_lived", ColorTargetState.DEFAULT);
+		WeakReference<RenderPipeline> gameGone = new WeakReference<>(game);
+		WeakReference<RenderPipeline> copyGone = new WeakReference<>(GbufferPlans.sharedCopy(game, formats, "/qs_weak"));
+		game = null;
+		for (int i = 0; i < 100 && (gameGone.get() != null || copyGone.get() != null); i++) {
+			System.gc();
+			GbufferPlans.sharedCopy(game(ColorTargetState.DEFAULT), formats, "/qs_weak");  // a weak map lets go at its next use
+			Thread.sleep(10);
+		}
+		assertNull(gameGone.get(), "the game pipeline is let go");
+		assertNull(copyGone.get(), "and its copy with it");
 	}
 }

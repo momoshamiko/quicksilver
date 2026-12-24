@@ -31,6 +31,7 @@ import dev.mcms.shaders.runtime.distant.DistantHorizonsRuntime;
 import dev.mcms.shaders.runtime.distant.DistantUniforms;
 import dev.mcms.shaders.runtime.distant.FrontendPassFlag;
 import dev.mcms.shaders.runtime.gbuffers.EngineRedirector;
+import dev.mcms.shaders.runtime.gbuffers.GamePipelines;
 import dev.mcms.shaders.runtime.gbuffers.GbufferDelegate;
 import dev.mcms.shaders.runtime.gbuffers.DrawLog;
 import dev.mcms.shaders.runtime.gbuffers.GbufferPhase;
@@ -570,6 +571,9 @@ public final class Engine {
 		}
 		if (this.pendingSet.get() != null) {
 			takePendingSet(surfaceOf(main));
+		}
+		if (this.state == State.ACTIVE && this.delegate != null) {
+			this.delegate.planMissing(GamePipelines::of, COPIER);  // ADR 0017: the pipelines the last frame drew first
 		}
 		// After the set and dimension changes (ADR 0008 review): a set that installs on this frame gets its uniforms at its own
 		// render size, as its targets have it.
@@ -2588,6 +2592,9 @@ public final class Engine {
 	 * it. Such a pipeline therefore draws in no phase (left for E4: the game-variant copies).
 	 */
 	static final GbufferPlans.GameCopier COPIES_NOT_COMPILED = copy -> null;
+
+	/** The copier of the late pipelines (ADR 0017), held here so a frame's start allocates nothing. */
+	private static final GbufferPlans.GameCopier COPIER = GbufferPlans.renderThreadCopier();
 
 	/**
 	 * The game's own pipelines the takeover maps (listed at install: no first-use compile in a frame). The registry

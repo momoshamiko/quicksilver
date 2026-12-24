@@ -7,6 +7,7 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 import com.sun.management.ThreadMXBean;
 import dev.mcms.metal.BackendPassHarness;
 import java.lang.management.ManagementFactory;
+import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
 import org.junit.jupiter.api.AfterAll;
@@ -66,7 +67,14 @@ class PipelineSwitchAllocationTest {
 		long allocated = threads.getThreadAllocatedBytes(thread) - before;
 		assertTrue(allocated <= LIMIT_BYTES, "pipeline switches allocated " + allocated + " bytes over " + SWITCHES
 			+ " switches (limit " + LIMIT_BYTES + ")");
-		assertEquals(1, delegate.warnings().size(),
-			"only the pipeline no plan names warns, once: the unplanned strides log at INFO, the restore is silent");
+		assertEquals(List.of(), delegate.warnings(), "nothing is given up before the next frame's start (ADR 0017)");
+		List<Object> asked = new ArrayList<>();
+		delegate.planMissing(backend -> {
+			asked.add(backend);
+			return null;
+		}, copy -> null);
+		assertEquals(List.of(pipelines[1], pipelines[2]), asked,
+			"each pipeline without a plan for its strides waits once, however often it was switched to; the restore is silent");
+		assertEquals(2, delegate.warnings().size(), "and each warns once when the game does not hold it");
 	}
 }
