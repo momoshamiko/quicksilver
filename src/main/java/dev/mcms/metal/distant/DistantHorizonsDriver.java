@@ -10,6 +10,7 @@ import com.seibel.distanthorizons.core.api.internal.rendering.DhRenderState;
 import com.seibel.distanthorizons.core.config.Config;
 import dev.mcms.shaders.runtime.Engine;
 import dev.mcms.shaders.runtime.distant.DistantFrame;
+import dev.mcms.shaders.runtime.distant.HiddenEffects;
 import org.joml.Matrix4fc;
 import org.jspecify.annotations.Nullable;
 import org.slf4j.Logger;
@@ -165,6 +166,9 @@ public final class DistantHorizonsDriver {
 	public static void onTerrainRender(@Nullable DhApiRenderParam params, boolean opaque, boolean updateProjection) {
 		Engine engine = Engine.get();
 		engine.distantPass(opaque);
+		if (updateProjection) {  // the frame's first opaque pass
+			engine.distantEffects().terrainStarted(engineCall, engine.replacesDistantPicture());
+		}
 		if (updateProjection && params != null && params.dhProjectionMatrix != null) {
 			engine.distantProjection(params.dhProjectionMatrix.getValuesAsArray(), params.nearClipPlane,
 				params.farClipPlane, renderDistanceBlocks());
@@ -186,6 +190,11 @@ public final class DistantHorizonsDriver {
 	 */
 	public static boolean updatesProjection(@Nullable Object pass) {
 		return pass instanceof Enum<?> e && "OPAQUE".equals(e.name());
+	}
+
+	/** Whether one of DH's own screen effects is skipped now, because the pack overwrites what it draws (ADR 0018). */
+	public static boolean skips(HiddenEffects.Effect effect) {
+		return Engine.get().distantEffects().skips(effect, engineCall);
 	}
 
 	/** DH's model position of the draw about to run (the mixin on the event parameter's update, once per draw). */

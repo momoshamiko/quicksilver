@@ -2,6 +2,7 @@
 package dev.mcms.shaders.runtime;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import dev.mcms.metal.MetalBridge;
@@ -58,6 +59,9 @@ class EngineScaleAndFinalGpuTest {
 			gl_FragColor = texture2D(colortex0, texcoord);
 		}
 		""";
+
+	/** What {@link EngineFrame#replacesMain} answered for the last frame {@link #runFrame} drew. */
+	private static boolean replacesMain;
 
 	/** A pack folder: the composite program, the final program when given, and shaders.properties when given. */
 	private static PackModel writePack(Path dir, String composite, String finalSource, String properties) throws Exception {
@@ -134,6 +138,7 @@ class EngineScaleAndFinalGpuTest {
 				mainColour.standInClear(standInClear);
 			}
 			frame.clearHook(enc, null, targets, blocks);
+			replacesMain = frame.replacesMain();
 			frame.compositeHook(enc, null, targets, mainColour, blocks);
 			MetalBridge.commitAndWait(enc);
 			byte[] picture = gpu.readTexture(main, 0, 0, W, H, 1, 4);
@@ -239,6 +244,96 @@ class EngineScaleAndFinalGpuTest {
 				}
 			}
 			assertEquals(W * H / 4, blue, "the blue area is the final's scaled quarter");
+		}
+	}
+
+	// EngineFrame.replacesMain (ADR 0018): true only where no texel of the main colour from before the hook (red) survives.
+
+	@Test
+	void aFinalThatWritesEveryTexelReplacesTheMainColour(@TempDir Path dir) throws Exception {
+		assertRedSurvives(false, writePack(dir, COMPOSITE_BLUE, FINAL_COPY, null), 0);
+	}
+
+	@Test
+	void aPackWithoutFinalReplacesTheMainColour(@TempDir Path dir) throws Exception {
+		assertRedSurvives(false, writePack(dir, COMPOSITE_BLUE, null, null), 0);
+	}
+
+	@Test
+	void aFailedFinalReplacesTheMainColour(@TempDir Path dir) throws Exception {
+		assertRedSurvives(false, writePack(dir, COMPOSITE_BLUE, "#version 130\nthis is not glsl at all {\n", null), 1);
+	}
+
+	@Test
+	void aScaledFinalKeepsPartOfTheMainColour(@TempDir Path dir) throws Exception {
+		assertRedSurvives(true, writePack(dir, COMPOSITE_BLUE, FINAL_COPY, "scale.final=0.5 0.5 0.5\n"), 0);
+	}
+
+	@Test
+	void aDiscardingFinalKeepsPartOfTheMainColour(@TempDir Path dir) throws Exception {
+		assertRedSurvives(true, writePack(dir, COMPOSITE_BLUE,
+			FINAL_COPY.replace("void main() {", "void main() {\n\tif (texcoord.x < 0.5) discard;"), null), 0);
+	}
+
+	@Test
+	void aFinalWhoseQuadIsSmallerThanTheWindowKeepsPartOfTheMainColour(@TempDir Path dir) throws Exception {
+		PackModel model = writePack(dir, COMPOSITE_BLUE, FINAL_COPY, null);
+		Files.writeString(dir.resolve("shaders/final.vsh"), VSH.replace("ftransform();", "ftransform();\n\tgl_Position.xy *= 0.5;"));
+		try (PackSource source = PackSource.open(dir)) {
+			model = PackModel.load(source, StandardMacros.engine(), "en_us", new Properties());
+		}
+		assertRedSurvives(true, model, 0);
+	}
+
+	@Test
+	void aFinalThatSetsNoColourCountsAsKeepingTheMainColour(@TempDir Path dir) throws Exception {
+		// The engine gives it an attachment all the same (DimensionSet's attachment plan), so it draws, with an undefined colour.
+		PackModel model = writePack(dir, COMPOSITE_BLUE, "#version 130\nvoid main() {\n}\n", null);
+		try (HeadlessGpu gpu = new HeadlessGpu()) {
+			runFrame(gpu, model, redPicture(), new java.util.HashMap<>(), 0);
+		}
+		assertFalse(replacesMain, "a final pass whose shader writes no colour is a case of doubt");
+	}
+
+	@Test
+	void aFinalThatOnlyComputesCountsAsKeepingTheMainColour(@TempDir Path dir) throws Exception {
+		Files.createDirectories(dir.resolve("shaders"));
+		Files.writeString(dir.resolve("shaders/final.csh"), """
+			#version 430
+			layout(local_size_x = 8, local_size_y = 8) in;
+			const vec2 workGroupsRender = vec2(1.0, 1.0);
+			layout(rgba8) uniform image2D colorimg1;
+			void main() {
+				imageStore(colorimg1, ivec2(gl_GlobalInvocationID.xy), vec4(1.0));
+			}
+			""");
+		PackModel model = writePack(dir, COMPOSITE_BLUE, null, null);
+		try (HeadlessGpu gpu = new HeadlessGpu()) {
+			byte[] picture = runFrame(gpu, model, redPicture(), new java.util.HashMap<>(), 0);
+			assertAllBlue(picture, "colortex0 is shown when the final draws nothing");
+		}
+		assertFalse(replacesMain, "a final pass that does not draw is a case of doubt");
+	}
+
+	@Test
+	void aBlendingFinalKeepsPartOfTheMainColour(@TempDir Path dir) throws Exception {
+		assertRedSurvives(true, writePack(dir, COMPOSITE_BLUE, FINAL_COPY, "blend.final=ONE ONE ONE ONE\n"), 0);
+	}
+
+	/** Draws the pack over a red main colour: red is left somewhere exactly when {@code replacesMain} says it may be. */
+	private static void assertRedSurvives(boolean survives, PackModel model, int absentPrograms) throws Exception {
+		try (HeadlessGpu gpu = new HeadlessGpu()) {
+			byte[] picture = runFrame(gpu, model, redPicture(), new java.util.HashMap<>(), absentPrograms);
+			boolean red = false;
+			for (int at = 0; at < picture.length; at += 4) {
+				red |= (picture[at] & 0xff) != 0;
+			}
+			assertEquals(survives, red, "red left in the picture");
+			if (survives) {
+				assertFalse(replacesMain, "replacesMain with red left in the picture");
+			} else {
+				assertTrue(replacesMain, "replacesMain with every texel written");
+			}
 		}
 	}
 

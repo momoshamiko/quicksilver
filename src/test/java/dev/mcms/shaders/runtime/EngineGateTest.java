@@ -2,10 +2,13 @@
 package dev.mcms.shaders.runtime;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertSame;
+import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import dev.mcms.shaders.pack.DimensionPrograms;
+import dev.mcms.shaders.runtime.distant.HiddenEffects;
 import java.util.List;
 import java.util.Optional;
 import org.junit.jupiter.api.AfterEach;
@@ -46,6 +49,34 @@ class EngineGateTest {
 		System.setProperty("mcms.shaders", "on");
 		Engine.get().frameStart(null, null, 0f);  // a pack is still missing
 		assertEquals(Engine.State.OFF, Engine.get().state());
+	}
+
+	@Test
+	void theFrameAfterShadersGoOffDrawsDistantHorizonsEffectsAgain() {
+		Engine engine = Engine.get();
+		engine.frameStart(null, null, 0f);  // the engine is shared by all tests: one before this may have ended its frame's level
+		engine.distantEffects().terrainStarted(true, true);
+		assertTrue(engine.distantEffects().skips(HiddenEffects.Effect.VANILLA_FADE, false));
+		System.clearProperty("mcms.shaders");  // off: frameStart returns early, and the fade must still come back
+		engine.frameStart(null, null, 0f);
+		assertFalse(engine.distantEffects().skips(HiddenEffects.Effect.VANILLA_FADE, false));
+	}
+
+	@Test
+	void aSecondLevelRenderInTheSameFrameDrawsDistantHorizonsEffects() {
+		// Another mod may draw a level after the after-level hook (a portal, a camera): the pack does not overwrite that picture.
+		Engine engine = Engine.get();
+		engine.frameStart(null, null, 0f);
+		engine.distantEffects().terrainStarted(true, true);
+		engine.afterLevel(null);
+		assertFalse(engine.distantEffects().skips(HiddenEffects.Effect.VANILLA_FADE, false));
+		engine.distantEffects().terrainStarted(true, true);  // that level goes through the engine's hooks and draws DH's terrain too
+		for (HiddenEffects.Effect effect : HiddenEffects.Effect.values()) {
+			assertFalse(engine.distantEffects().skips(effect, true), effect.name());
+		}
+		engine.frameStart(null, null, 0f);  // the next frame decides anew
+		engine.distantEffects().terrainStarted(true, true);
+		assertTrue(engine.distantEffects().skips(HiddenEffects.Effect.VANILLA_FADE, false));
 	}
 
 	@Test

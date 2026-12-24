@@ -17,7 +17,7 @@ that release asset, and its `SHA256SUMS` gives the jar's hash (the packed `nativ
 
 Names: the public name is Quicksilver (chosen 2026-10-16). Players see it as the mod id `quicksilver`, the shown
 name "Quicksilver", the jar `quicksilver-<version>.jar`, the driver string in the game's log ("Using graphics backend Metal,
-using drivers: Quicksilver 0.3.4 (from mcopt 0.3.0-alpha.2)") and the MSL cache folder `<game dir>/quicksilver/`.
+using drivers: Quicksilver 0.3.5 (from mcopt 0.3.0-alpha.2)") and the MSL cache folder `<game dir>/quicksilver/`.
 The project's internal name stays where players choose nothing: this folder, the package `dev.mcms.metal`, the
 `-Dmcms.metal.*` properties, the mixin config `mcms-metal.mixins.json`, the native library `libmcmsmetal.dylib`, and the
 `mcms-metal` tag at the start of the backend's log lines and error messages (bench scripts such as `bench/soak_check.py`
@@ -41,7 +41,7 @@ Needs macOS on Apple silicon, JDK 25 and Xcode's command line tools (`clang`):
 
 In the development repository: `cd mod/mcms-metal && JAVA_HOME=$PWD/../../.tools/jdk-25/Contents/Home ./gradlew build`.
 Gradle fetches the mixin targets (Sodium 0.9.4+mc26.4, Distant Horizons 3.4.1 compile-only) from Modrinth's Maven by version id; they
-are compile-only and do not ship in the jar. The jar (`build/libs/quicksilver-0.3.4.jar`) packs `natives/libmcmsmetal.dylib`
+are compile-only and do not ship in the jar. The jar (`build/libs/quicksilver-0.3.5.jar`) packs `natives/libmcmsmetal.dylib`
 (built by `clang` from `src/main/native/mcmetal.m` and `mcshaders.m`), `LICENSE` and `NOTICE`.
 
 ## Settings
@@ -130,6 +130,7 @@ still cannot be made, for example when the library does not load, `MetalBackend.
 | `mcms.shaders.shadowOcclusionLog` | off | ADR 0011 diagnostics: `true` logs the occlusion build's median and p95 time (microseconds) and, per interval, its cache hits and rebuilds with the rebuild-only median/p95, then the grid and lit/culled counts, once per second |
 | `mcms.shaders.shadowCasterCull` | on | ADR 0011 map-view check: `false` turns the caster cull off alone (the occlusion cull stays on), so the shadow map's texels can be compared with and without occlusion |
 | `mcms.shaders.loadOutputs`, `mcms.shaders.keepDeadTargets` | off, off | profiling only (E9): `loadOutputs=true` makes every full-screen pass load the targets it overwrites (no "don't care" loads); `keepDeadTargets=true` runs every pass and stores every output, the targets no program reads too |
+| `mcms.shaders.keepDistantEffects` | off | ADR 0018: `true` keeps Distant Horizons' own ambient occlusion, fog, anti-aliasing and fade running even when a shader pack's final pass overwrites them |
 | `mcms.metal.fence` | `true` | a fence made right after a submit names that submit, so a uniform-ring slot frees a frame sooner |
 | `mcms.metal.pace` | `true` | with vsync off, present only the last frame that makes each refresh |
 | `mcms.metal.paceAdapt` | `true` | the pacer's margin learns the compositor's latch from scanout times |

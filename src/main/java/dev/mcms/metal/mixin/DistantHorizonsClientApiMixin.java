@@ -20,8 +20,8 @@ import org.spongepowered.asm.mixin.injection.callback.CallbackInfo;
  * makes that call itself in its phase hook ({@link DistantHorizonsDriver#renderTransparent}, Iris's order), or after the level on a
  * fallback frame, and the suppression lets its own calls through.</li>
  * </ul>
- * {@code renderFadeOpaque} and {@code renderFadeTransparent} are not suppressed: DH's far fade runs on DH's own colour, as before (plan.md
- * E7, decision 7).
+ * {@code renderFadeOpaque} and {@code renderFadeTransparent} are not suppressed here: {@link DistantHorizonsHiddenFadeMixin} skips them on frames
+ * whose main colour the pack overwrites (ADR 0018).
  */
 @Mixin(ClientApi.class)
 abstract class DistantHorizonsClientApiMixin {

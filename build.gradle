@@ -2,7 +2,7 @@ plugins {
 	id 'net.fabricmc.fabric-loom' version "${loom_version}"
 }
 
-version = '0.3.4'
+version = '0.3.5'
 group = 'dev.mcms'
 
 // The public name (chosen 2026-10-16): the jar is quicksilver-<version>.jar. The Gradle project keeps the folder's name.
@@ -181,4 +181,4 @@ tasks.register('checkSodiumReleases') {
 tasks.named('check') { dependsOn 'checkSodiumReleases' }
 
 // Distant Horizons 3.4.1-26.4 (6z84fgxm, ADR 0015) is the sole 26.4 DH release and is compiled and audited directly on
-// the primary compile/test classpath (MixinAuditTest asserts all 7 DistantHorizons* mixins against it).
+// the primary compile/test classpath (MixinAuditTest asserts all 11 DistantHorizons* mixins against it).

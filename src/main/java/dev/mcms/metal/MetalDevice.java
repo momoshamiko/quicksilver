@@ -130,7 +130,7 @@ final class MetalDevice implements GpuDeviceBackend {
 			this.arenaReserve = reserve.bytes();
 			LOG.info("Sodium arena reserve {} bytes: {}", reserve.bytes(), reserve.reason());
 			this.info = new DeviceInfo(
-				MemoryUtil.memUTF8(name), "Apple", "Quicksilver 0.3.4 (from mcopt 0.3.0-alpha.2)", true, "Metal", 1.0F,
+				MemoryUtil.memUTF8(name), "Apple", "Quicksilver 0.3.5 (from mcopt 0.3.0-alpha.2)", true, "Metal", 1.0F,
 				limits(Native.maxBufferLength(this.ctx)),
 				// Every multi-draw form is a native loop of Metal draws, so all of them are "supported".
 				new DeviceFeatures(false, true, true, true, true, true, true, true, true),

@@ -76,7 +76,11 @@
 		"DistantHorizonsDrawOffsetMixin",
 		"DistantHorizonsShadeMixin",
 		"DistantHorizonsNearClipMixin",
-		"DistantHorizonsFarClipMixin"
+		"DistantHorizonsFarClipMixin",
+		"DistantHorizonsHiddenSsaoMixin",
+		"DistantHorizonsHiddenFogMixin",
+		"DistantHorizonsHiddenAntiAliasMixin",
+		"DistantHorizonsHiddenFadeMixin"
 	],
 	"injectors": { "defaultRequire": 1 }
 }

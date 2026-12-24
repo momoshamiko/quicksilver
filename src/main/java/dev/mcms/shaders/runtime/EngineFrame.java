@@ -1645,6 +1645,37 @@ public final class EngineFrame implements AutoCloseable {
 	}
 
 	/**
+	 * Whether {@link #compositeHook} is known to write every texel of the main colour this frame, so nothing drawn there before it can show
+	 * (ADR 0018): the pack has no final pass (colortex0 is copied over it), or its final pass writes a colour, covers the whole target, never
+	 * discards and does not blend. Such a pass that cannot draw (a storage block without a buffer) also leaves colortex0's copy. False when in
+	 * doubt: a final pass that only computes, or whose shader sets no colour, counts as keeping the picture.
+	 */
+	public boolean replacesMain() {
+		for (int i = this.firstComposite; i < this.plans.length; i++) {
+			PassPlan plan = this.plans[i];
+			CompiledProgram pass = plan.pass;
+			if (pass.finalPass() && pass.active()) {
+				return plan.whole && writesFirstOutput(pass) && !pass.blending().get(0);
+			}
+		}
+		return true;
+	}
+
+	/** Whether the shader itself writes the pass's first output: a pass whose shader writes none still gets an attachment (DimensionSet). */
+	private static boolean writesFirstOutput(CompiledProgram pass) {
+		if (pass.outputs().isEmpty()) {
+			return false;
+		}
+		var written = pass.reflection().outputs();
+		for (int i = 0; i < written.size(); i++) {
+			if (written.get(i).attachment() == pass.outputs().get(0).attachment()) {
+				return true;
+			}
+		}
+		return false;
+	}
+
+	/**
 	 * Whether a composite pass draws this frame: it is the final pass, it runs, and every storage block it names has a buffer
 	 * (runPass skips such a pass after its kernels). The hook decides with this before it sets {@code ranFinal} and drops the
 	 * main colour's pending clear.

@@ -56,6 +56,7 @@ import org.objectweb.asm.tree.MethodNode;
  * target's return value, then none or all of the target's arguments, and returns its type; {@code @ModifyVariable} (only
  * with {@code argsOnly}) takes and returns the type of the target argument it selects, then none or all of the target's
  * arguments; {@code @ModifyConstant} takes and returns each constant's type, and every constant occurs in the target;</li>
+ * <li>a {@code @Shadow} field or method is declared by the target with the same type, static or not alike;</li>
  * <li>{@code @Accessor} and {@code @Invoker} names resolve to a field or method of the target with the matching type.</li>
  * </ul>
  * {@code @Coerce} relaxes the type of its parameter. An injector this audit does not check fails the test, so a new kind
@@ -72,6 +73,7 @@ final class MixinAuditTest {
 	private static final Map<String, String> UNREGISTERED = Map.of();
 
 	private static final String MIXIN = "Lorg/spongepowered/asm/mixin/Mixin;";
+	private static final String SHADOW = "Lorg/spongepowered/asm/mixin/Shadow;";
 	private static final String INJECT = "Lorg/spongepowered/asm/mixin/injection/Inject;";
 	private static final String REDIRECT = "Lorg/spongepowered/asm/mixin/injection/Redirect;";
 	private static final String MODIFY_ARG = "Lorg/spongepowered/asm/mixin/injection/ModifyArg;";
@@ -159,8 +161,32 @@ final class MixinAuditTest {
 			problems.addAll(auditMixin(classes, name));
 		}
 		assertTrue(auditedSodium >= 20, "expected at least 20 active Sodium mixins audited against 0.9.4+mc26.4, got " + auditedSodium);
-		assertEquals(7, auditedDh, "expected all 7 DistantHorizons mixins audited against 3.4.1-26.4 (ADR 0015)");
+		assertEquals(11, auditedDh, "expected all 11 DistantHorizons mixins audited against 3.4.1-26.4 (ADR 0015, ADR 0018)");
 		assertNoProblems(problems);
+	}
+
+	@Test
+	void aShadowThatTheTargetDoesNotDeclareIsReported() {
+		// require = 0 does not cover a @Shadow: Mixin throws while it applies the class (ADR 0018, Astra's review).
+		ClassNode target = new ClassNode();
+		target.fields.add(new FieldNode(Opcodes.ACC_PRIVATE, "colorTextureA", "Ljava/lang/String;", null, null));
+		target.methods.add(new MethodNode(Opcodes.ACC_PRIVATE, "clear", "(I)V", null, null));
+		target.fields.add(new FieldNode(Opcodes.ACC_STATIC, "shared", "I", null, null));
+		ClassNode mixin = new ClassNode();
+		for (String[] field : new String[][] {{"colorTextureA", "Ljava/lang/String;"}, {"colorTextureA", "I"}, {"gone", "I"}, {"shared", "I"}}) {
+			FieldNode node = new FieldNode(Opcodes.ACC_PRIVATE, field[0], field[1], null, null);
+			node.visibleAnnotations = List.of(new AnnotationNode(SHADOW));
+			mixin.fields.add(node);
+		}
+		for (String desc : new String[] {"(I)V", "()V"}) {
+			MethodNode node = new MethodNode(Opcodes.ACC_ABSTRACT, "clear", desc, null, null);
+			node.visibleAnnotations = List.of(new AnnotationNode(SHADOW));
+			mixin.methods.add(node);
+		}
+		assertEquals(List.of("M: @Shadow field colorTextureA I is not declared by the target",
+			"M: @Shadow field gone I is not declared by the target",
+			"M: @Shadow field shared I is not declared by the target",
+			"M: @Shadow method clear()V is not declared by the target"), shadowProblems("M", mixin, target));
 	}
 
 	// Secondary 26.3 Sodium release passes (0.9.3-beta.1, 0.9.3-beta.5, 0.9.3, 0.9.4-beta.3+mc26.3) are dropped on
@@ -581,6 +607,30 @@ final class MixinAuditTest {
 	// ---------------------------------------------------------------- one mixin against its target
 
 	/** The problems of one registered mixin, each as {@code Class#method: why}. Empty when it follows the rules. */
+	private static boolean isStatic(int access) {
+		return (access & Opcodes.ACC_STATIC) != 0;
+	}
+
+	/** Mixin's rule for {@code @Shadow}: the target declares the field or method itself, with the same type, static or not alike. */
+	static List<String> shadowProblems(String simpleName, ClassNode mixin, ClassNode target) {
+		List<String> out = new ArrayList<>();
+		for (FieldNode field : mixin.fields) {
+			if (find(all(field.visibleAnnotations, field.invisibleAnnotations), SHADOW) != null
+					&& target.fields.stream().noneMatch(f -> f.name.equals(field.name) && f.desc.equals(field.desc)
+						&& isStatic(f.access) == isStatic(field.access))) {
+				out.add(simpleName + ": @Shadow field " + field.name + " " + field.desc + " is not declared by the target");
+			}
+		}
+		for (MethodNode method : mixin.methods) {
+			if (find(annotations(method), SHADOW) != null
+					&& target.methods.stream().noneMatch(m -> m.name.equals(method.name) && m.desc.equals(method.desc)
+						&& isStatic(m.access) == isStatic(method.access))) {
+				out.add(simpleName + ": @Shadow method " + method.name + method.desc + " is not declared by the target");
+			}
+		}
+		return out;
+	}
+
 	static List<String> auditMixin(Classes classes, String simpleName) {
 		ClassNode mixin = classes.get(PACKAGE + "/" + simpleName);
 		if (mixin == null) {
@@ -598,7 +648,7 @@ final class MixinAuditTest {
 		if (target == null) {
 			return List.of(simpleName + ": target " + targets.get(0).replace('/', '.') + " is not on the test classpath");
 		}
-		List<String> out = new ArrayList<>();
+		List<String> out = new ArrayList<>(shadowProblems(simpleName, mixin, target));
 		for (MethodNode handler : mixin.methods) {
 			String where = simpleName + "#" + handler.name;
 			for (AnnotationNode a : annotations(handler)) {

@@ -30,6 +30,7 @@ import dev.mcms.shaders.runtime.distant.DistantProjection;
 import dev.mcms.shaders.runtime.distant.DistantHorizonsRuntime;
 import dev.mcms.shaders.runtime.distant.DistantUniforms;
 import dev.mcms.shaders.runtime.distant.FrontendPassFlag;
+import dev.mcms.shaders.runtime.distant.HiddenEffects;
 import dev.mcms.shaders.runtime.gbuffers.EngineRedirector;
 import dev.mcms.shaders.runtime.gbuffers.GamePipelines;
 import dev.mcms.shaders.runtime.gbuffers.GbufferDelegate;
@@ -215,6 +216,11 @@ public final class Engine {
 	private final Matrix4f dhProjectionScratch = new Matrix4f();
 	private boolean distantDrawn;
 	private boolean distantLogged;
+	/**
+	 * Measurement and diagnosis switch (ADR 0018): {@code -Dmcms.shaders.keepDistantEffects=true} runs Distant Horizons' own screen effects
+	 * also where the pack overwrites them, as before the ADR.
+	 */
+	private final HiddenEffects distantEffects = new HiddenEffects(!Boolean.getBoolean("mcms.shaders.keepDistantEffects"));
 	/** Refuses a DH call that would run inside an open render pass (DistantCallGate); one WARN per session. */
 	private final DistantCallGate distantGate = new DistantCallGate();
 
@@ -513,6 +519,7 @@ public final class Engine {
 	 * Javadoc records the offsets). Cheap and allocation-free while the engine is off.
 	 */
 	public void frameStart(Minecraft mc, RenderTarget main, float partialTick) {
+		this.distantEffects.reset();
 		if (!QuicksilverSettings.shadersOn() || QuicksilverSettings.shaderPackName() == null
 			|| !this.deviceReady.getAsBoolean()) {
 			if (this.state != State.OFF) {
@@ -689,6 +696,14 @@ public final class Engine {
 	 * {@code final} writes the targets' render-size stand-in for the main colour, and the upscale then writes the main colour.
 	 */
 	public void afterLevel(RenderTarget main) {
+		try {
+			drawAfterLevel(main);
+		} finally {
+			this.distantEffects.levelDone();  // a level another mod renders after this one is not overwritten
+		}
+	}
+
+	private void drawAfterLevel(RenderTarget main) {
 		DimensionSet set = this.active;
 		Targets targets = this.targets;
 		EngineFrame frame = this.frame;
@@ -703,6 +718,7 @@ public final class Engine {
 			// The plan's assertion: no game render pass is open at the hook. Logged, not thrown: a throw would stop
 			// the frame; the engine's passes are skipped and the vanilla picture stays (ADR 0006 section 4).
 			LOG.error("[mcms-shaders] a game render pass is open at the engine's after-level hook; the frame's passes are skipped");
+			this.distantEffects.compositeDidNotRun();
 			return;
 		}
 		GpuTexture colour = main.getColorTexture();
@@ -1164,6 +1180,17 @@ public final class Engine {
 		Targets targets = this.targets;
 		return this.distantActive && this.state == State.ACTIVE && this.worldDrawn && plans != null && plans.servesDistant()
 			&& targets != null && targets.distantDepthWanted();
+	}
+
+	/** The frame's decision to skip Distant Horizons' own screen effects (ADR 0018). */
+	public HiddenEffects distantEffects() {
+		return this.distantEffects;
+	}
+
+	/** Whether the pack draws Distant Horizons' terrain and then overwrites the whole main colour (ADR 0018). */
+	public boolean replacesDistantPicture() {
+		EngineFrame frame = this.frame;
+		return servesDistant() && frame != null && frame.replacesMain();
 	}
 
 	/**

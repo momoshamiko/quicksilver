@@ -97,6 +97,20 @@ class EngineMixinGateTest {
 	}
 
 	@Test
+	void theHiddenEffectHooksApplyOnlyToTheReleaseTheyWereCheckedOn() {
+		for (String name : new String[] {"DistantHorizonsHiddenSsaoMixin", "DistantHorizonsHiddenFogMixin",
+			"DistantHorizonsHiddenAntiAliasMixin", "DistantHorizonsHiddenFadeMixin"}) {
+			assertTrue(McmsMetalMixinPlugin.mixinApplies(name, "0.9.4", "3.4.1", true, true, true), name);
+			assertTrue(McmsMetalMixinPlugin.mixinApplies(name, "0.9.4", "3.4.1+mc26.4", true, true, true), name);
+			for (String other : new String[] {"3.3.4", "3.4.0", "3.4.0+mc26.3", "3.4.2", "3.5.0"}) {
+				assertFalse(McmsMetalMixinPlugin.mixinApplies(name, "0.9.4", other, true, true, true), name + " on " + other);
+			}
+			assertFalse(McmsMetalMixinPlugin.mixinApplies(name, "0.9.4", null, true, false, true), name + " without DH");
+			assertFalse(McmsMetalMixinPlugin.mixinApplies(name, "0.9.4", "3.4.1", true, true, false), name + " without Metal");
+		}
+	}
+
+	@Test
 	void optionalSodiumArenaLeakMixinsAreGatedToCheckedReleases() {
 		assertTrue(McmsMetalMixinPlugin.mixinApplies("SodiumSharedArenaMixin", "0.9.3-beta.1", null, true, false, true));
 		assertTrue(McmsMetalMixinPlugin.mixinApplies("SodiumSingleOwnerArenaMixin", "0.9.3-beta.5", null, true, false, true));

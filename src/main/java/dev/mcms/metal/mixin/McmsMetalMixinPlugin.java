@@ -99,6 +99,10 @@ public final class McmsMetalMixinPlugin implements IMixinConfigPlugin {
 		if (simpleName.equals("DistantHorizons34TerrainRenderMixin")) {
 			return dhLoaded && DistantHorizonsRuntime.is34(dhVersion);
 		}
+		if (simpleName.startsWith("DistantHorizonsHidden")) {
+			// ADR 0018: checked against DH 3.4.1 only (3.4.0's effect classes were not available to check).
+			return dhLoaded && DistantHorizonsRuntime.is341(dhVersion);
+		}
 		if (simpleName.startsWith("DistantHorizons")) {
 			return dhLoaded && DistantHorizonsRuntime.supportedVersion(dhVersion);
 		}
