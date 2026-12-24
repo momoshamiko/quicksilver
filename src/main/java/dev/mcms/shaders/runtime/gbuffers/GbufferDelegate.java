@@ -367,6 +367,8 @@ public final class GbufferDelegate implements PassDelegate {
 	private long vertexHandle;
 	/** The stride of the pipeline's vertex binding 0, from {@link #select} (-1 while unknown). */
 	private int drawStride = -1;
+	/** Effective triangle fill mode for the current draw, its glint replay and the draw log. */
+	private boolean wireframe;
 
 	/** The pack program the next draws use; null while a game variant or no pipeline is current. */
 	private GbufferPlans.@Nullable PackVariant pack;
@@ -869,7 +871,7 @@ public final class GbufferDelegate implements PassDelegate {
 				return dropped();
 			}
 			// A group switch splits the pass first; bindPack then binds the pack once, on the new attachments.
-			return bindPack(enc, pv, this.uniformNames);
+			return bindPack(enc, pv, backend, this.uniformNames);
 		}
 		if (variant instanceof GbufferPlans.GameVariant) {
 			// A game-pipeline variant is compiled for each attachment group: the group the pass has open draws it.
@@ -1027,13 +1029,20 @@ public final class GbufferDelegate implements PassDelegate {
 		DrawLog.emit(sb);
 	}
 
+	/** A direct pack bind without a game pipeline uses the variant's planned fill mode. */
+	int @Nullable [] bindPack(long enc, GbufferPlans.PackVariant pv, List<String> uniforms) {
+		return bindPack(enc, pv, null, uniforms);
+	}
+
 	/**
 	 * Binds a pack program: its pipeline state (with or without depth, per {@link #begin}) and depth state, the pack's
 	 * blocks, frame and custom blocks and textures. Returns the slots of the game's uniforms ({@link #setPipeline}'s contract), or null
 	 * when the draw is dropped (no QsDh block while the pack runs with Distant Horizons).
 	 */
-	int @Nullable [] bindPack(long enc, GbufferPlans.PackVariant pv, List<String> uniforms) {
+	private int @Nullable [] bindPack(long enc, GbufferPlans.PackVariant pv, @Nullable Object backend, List<String> uniforms) {
 		this.pack = pv;
+		// The registry can retain a different pipeline with the same name and strides (ADR 0016).
+		this.wireframe = MetalBridge.pipelineWireframe(backend, pv.wireframe());
 		this.atlasPrimary = atlasName(pv);
 		this.mirrored = mirrorsAtlas(pv);
 		noteUnbound(pv);
@@ -1101,7 +1110,7 @@ public final class GbufferDelegate implements PassDelegate {
 		// counter-clockwise front faces into the encoder's clockwise ones (mcmetal.m's openRender sets that winding
 		// for the same reason): the pack bind takes clockwise front faces (back-face culling then culls GL's back
 		// faces), and the game bind keeps clockwise too — no bind leaves a foreign winding behind.
-		MetalBridge.renderPipeline(enc, pv.pipeline(this.hasDepth), depth.state(), pv.cull(), pv.wireframe(),
+		MetalBridge.renderPipeline(enc, pv.pipeline(this.hasDepth), depth.state(), pv.cull(), this.wireframe,
 			depth.biasConstant(), depth.biasSlope(), pv.primitive(), false);
 		return depth;
 	}
@@ -1183,12 +1192,14 @@ public final class GbufferDelegate implements PassDelegate {
 			return dropped();
 		}
 		this.game = gv;
+		// A copy supplies the compiled state, not the original draw's fill mode.
+		this.wireframe = MetalBridge.pipelineWireframe(backend, gv.wireframe());
 		this.transformsSeen = false;
 		this.projectionIndex = uniforms.indexOf(PROJECTION);
 		GbufferPlans.DepthBinding depth = gv.depth(this.reversed);
 		this.gameDepth = depth;
 		// Every bind pins the encoder's clockwise front faces (see bindPack): no bind leaves a foreign winding behind.
-		MetalBridge.renderPipeline(enc, pso, depth.state(), gv.cull(), gv.wireframe(), depth.biasConstant(),
+		MetalBridge.renderPipeline(enc, pso, depth.state(), gv.cull(), this.wireframe, depth.biasConstant(),
 			depth.biasSlope(), gv.primitive(), false);
 		int count = uniforms.size();
 		ensureSlots(count);
@@ -2065,9 +2076,8 @@ public final class GbufferDelegate implements PassDelegate {
 		}
 		if (pv != null || gv != null) {
 			boolean cull = pv != null ? pv.cull() : gv.cull();
-			boolean wire = pv != null ? pv.wireframe() : gv.wireframe();
 			int prim = pv != null ? pv.primitive() : gv.primitive();
-			sb.append(" cull=").append(cull ? 1 : 0).append(" wire=").append(wire ? 1 : 0).append(" prim=").append(prim);
+			sb.append(" cull=").append(cull ? 1 : 0).append(" wire=").append(this.wireframe ? 1 : 0).append(" prim=").append(prim);
 		}
 		sb.append(" hasDepth=").append(this.hasDepth ? 1 : 0).append(" slot26=");
 		DrawLog.appendPush(sb);

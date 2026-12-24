@@ -342,6 +342,10 @@ public final class MetalBridge {
 		return backendPipeline instanceof MetalPipeline p ? p.name : null;
 	}
 
+	/** The bound pipeline's fill mode, or the planned mode for a draw without a backend pipeline. */
+	public static boolean pipelineWireframe(@Nullable Object backendPipeline, boolean planned) {
+		return backendPipeline instanceof MetalPipeline p ? p.wireframe : planned;
+	}
 
 	/**
 	 * The strides of a backend pipeline's vertex bindings (26.3, E4: several game pipelines share one location — the
