@@ -12,6 +12,7 @@ import com.mojang.renderpearl.api.pipeline.RenderPipeline;
 import com.mojang.renderpearl.api.vertex.VertexFormat;
 import dev.mcms.metal.MetalBridge;
 import dev.mcms.glsl.msl.ProgramRequest.UniformBlock;
+import dev.mcms.metal.distant.DistantDefinitionSwitch;
 import dev.mcms.metal.distant.DistantHorizonsDriver;
 import dev.mcms.metal.MetalHooks;
 import dev.mcms.metal.QuicksilverSettings;
@@ -215,7 +216,7 @@ public final class Engine {
 
 	/** Whether DH draws through the pack and has set its projection once: its values serve QsDh from then on. */
 	private boolean distantRendered() {
-		return this.distantActive && this.distant.projected();
+		return this.distantActive && !distantRefused() && this.distant.projected();
 	}
 
 	/** The QsDh block's layout (the slot every program reads while DH runs; DistantUniforms). */
@@ -496,6 +497,14 @@ public final class Engine {
 	 * Javadoc records the offsets). Cheap and allocation-free while the engine is off.
 	 */
 	public void frameStart(Minecraft mc, RenderTarget main, float partialTick) {
+		startFrame(mc, main, partialTick);
+		if (DistantHorizonsRuntime.needsRenderDefinition()) {
+			// After the frame's own changes, so DH follows a pack that went on or off in this frame's terrain call.
+			DistantDefinitionSwitch.follow(packDrawsDistant(), this.state == State.LOADING);
+		}
+	}
+
+	private void startFrame(Minecraft mc, RenderTarget main, float partialTick) {
 		if (!QuicksilverSettings.shadersOn() || QuicksilverSettings.shaderPackName() == null
 			|| !this.deviceReady.getAsBoolean()) {
 			if (this.state != State.OFF) {
@@ -1019,6 +1028,15 @@ public final class Engine {
 	 * clip, {@code DistantHorizonsNearClipMixin}), so the plans and targets are read once each.
 	 */
 	public boolean servesDistant() {
+		return packDrawsDistant() && !distantRefused();
+	}
+
+	/** Whether DH 3.5.0 runs and did not take the engine's render definition (ADR 0019): it then draws itself, as without a pack. */
+	public static boolean distantRefused() {
+		return DistantHorizonsRuntime.needsRenderDefinition() && DistantDefinitionSwitch.refused();
+	}
+
+	private boolean packDrawsDistant() {
 		GbufferPlans plans = this.plans;
 		Targets targets = this.targets;
 		return this.distantActive && this.state == State.ACTIVE && this.worldDrawn && plans != null && plans.servesDistant()
@@ -2442,7 +2460,7 @@ public final class Engine {
 			@Override
 			public boolean serves(GbufferPhase phase) {
 				// The DH opaque terrain needs dh_terrain (DISTANT); the DH transparent terrain needs dh_water (TRANSLUCENT).
-				return plans != null && (phase == GbufferPhase.DISTANT ? plans.servesDistant()
+				return plans != null && !distantRefused() && (phase == GbufferPhase.DISTANT ? plans.servesDistant()
 					: phase == GbufferPhase.TRANSLUCENT && plans.servesDistantWater());
 			}
 		};

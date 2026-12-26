@@ -113,7 +113,24 @@ class EngineMixinGateTest {
 			assertFalse(McmsMetalMixinPlugin.mixinApplies("DistantHorizons34TerrainRenderMixin", "0.9.3", dh34, true, false, true));
 			assertFalse(McmsMetalMixinPlugin.mixinApplies("DistantHorizonsShadeMixin", "0.9.3", dh34, true, false, true));
 		}
-		for (String unsupported : new String[] {"3.3.5", "3.4.2", "3.5.0"}) {
+		for (String dh35 : new String[] {"3.5.0", "3.5.0+mc26.3"}) {
+			assertTrue(McmsMetalMixinPlugin.mixinApplies("DistantHorizons35TerrainRenderMixin", "0.9.3", dh35, true, true, true));
+			for (String older : new String[] {"DistantHorizonsTerrainRenderMixin", "DistantHorizons34TerrainRenderMixin",
+					"DistantHorizonsDrawOffsetMixin"}) {
+				assertFalse(McmsMetalMixinPlugin.mixinApplies(older, "0.9.3", dh35, true, true, true), older + " on " + dh35);
+			}
+			for (String shared : new String[] {"DistantHorizonsShadeMixin", "DistantHorizonsClientApiMixin", "DistantHorizonsNearClipMixin",
+					"DistantHorizonsFarClipMixin", "DistantHorizonsRenderApiMixin"}) {
+				assertTrue(McmsMetalMixinPlugin.mixinApplies(shared, "0.9.3", dh35, true, true, true), shared + " on " + dh35);
+			}
+		}
+		for (String older : new String[] {"3.3.4", "3.4.0", "3.4.1+mc26.3"}) {
+			assertTrue(McmsMetalMixinPlugin.mixinApplies("DistantHorizonsDrawOffsetMixin", "0.9.3", older, true, true, true), older);
+			assertFalse(McmsMetalMixinPlugin.mixinApplies("DistantHorizons35TerrainRenderMixin", "0.9.3", older, true, true, true), older);
+		}
+		for (String unsupported : new String[] {"3.3.5", "3.4.2", "3.5.1"}) {
+			assertFalse(McmsMetalMixinPlugin.mixinApplies("DistantHorizons35TerrainRenderMixin", "0.9.3", unsupported, true, true, true));
+			assertFalse(McmsMetalMixinPlugin.mixinApplies("DistantHorizonsDrawOffsetMixin", "0.9.3", unsupported, true, true, true));
 			assertFalse(McmsMetalMixinPlugin.mixinApplies("DistantHorizonsTerrainRenderMixin", "0.9.3", unsupported, true, true, true));
 			assertFalse(McmsMetalMixinPlugin.mixinApplies("DistantHorizons34TerrainRenderMixin", "0.9.3", unsupported, true, true, true));
 			assertFalse(McmsMetalMixinPlugin.mixinApplies("DistantHorizonsShadeMixin", "0.9.3", unsupported, true, true, true));

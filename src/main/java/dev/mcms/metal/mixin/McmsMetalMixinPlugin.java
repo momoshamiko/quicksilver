@@ -65,7 +65,7 @@ public final class McmsMetalMixinPlugin implements IMixinConfigPlugin {
 		}
 		if (simpleName.startsWith("DistantHorizons") && !"DistantHorizonsRenderApiMixin".equals(simpleName)
 				&& dhVersion != null && !apply && !DistantHorizonsRuntime.supportedVersion(dhVersion)) {
-			System.out.println("[mcms-metal] Distant Horizons " + dhVersion + " is not 3.3.4, 3.4.0 or 3.4.1, the versions "
+			System.out.println("[mcms-metal] Distant Horizons " + dhVersion + " is not 3.3.4, 3.4.0, 3.4.1 or 3.5.0, the versions "
 				+ simpleName + " is written for");
 		}
 		System.out.println("[mcms-metal] " + simpleName + (apply ? " applied" : " off"));
@@ -101,6 +101,13 @@ public final class McmsMetalMixinPlugin implements IMixinConfigPlugin {
 		}
 		if (simpleName.equals("DistantHorizons34TerrainRenderMixin")) {
 			return dhLoaded && DistantHorizonsRuntime.is34(dhVersion);
+		}
+		if (simpleName.equals("DistantHorizonsDrawOffsetMixin")) {
+			// ADR 0019: on 3.5.0 the engine draws the terrain itself and knows each draw's offset.
+			return dhLoaded && (DistantHorizonsRuntime.is334(dhVersion) || DistantHorizonsRuntime.is34(dhVersion));
+		}
+		if (simpleName.equals("DistantHorizons35TerrainRenderMixin")) {
+			return dhLoaded && DistantHorizonsRuntime.is350(dhVersion);
 		}
 		if (simpleName.startsWith("DistantHorizons")) {
 			return dhLoaded && DistantHorizonsRuntime.supportedVersion(dhVersion);

@@ -252,8 +252,8 @@ public final class EngineRedirector implements MetalHooks.PassRedirector {
 		return redirect;
 	}
 
-	/** The label of Distant Horizons' terrain pass (its {@code getRenderPassName}, javap 2026-11-15). */
-	static final String DISTANT_TERRAIN_PASS = "distantHorizons:TerrainRenderer";
+	/** The label of Distant Horizons' terrain pass (its {@code getRenderPassName}, javap 2026-11-15), and of the engine's own one (ADR 0019). */
+	public static final String DISTANT_TERRAIN_PASS = "distantHorizons:TerrainRenderer";
 
 	/** The phase a label's pass draws in; null when the label names no pass the engine takes over. */
 	private static @Nullable GbufferPhase phaseOf(String label) {

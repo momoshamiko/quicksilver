@@ -2,6 +2,7 @@
 package dev.mcms.shaders.runtime.terrain;
 
 import com.mojang.renderpearl.api.vertex.VertexFormat;
+import dev.mcms.metal.distant.DistantDefinitionSwitch;
 import dev.mcms.shaders.runtime.Engine;
 import dev.mcms.shaders.runtime.distant.DistantHorizonsRuntime;
 import dev.mcms.shaders.runtime.gbuffers.GbufferDelegate;
@@ -58,8 +59,8 @@ public final class TerrainEngine {
 	/** Whether the engine draws Distant Horizons through the pack in this session (Engine's {@code distantActive}). */
 	private static volatile boolean distantServed;
 
-	/** The {@link #distantFlatShade()} answer DH's cached render data was last built under (render thread only). */
-	private static boolean distantShadeBuilt;
+	/** The {@link #distantFlatShade()} answer: the shade DH's cached render data was last built under. */
+	private static final DistantShade DISTANT_SHADE = new DistantShade();
 
 	/** Whether the layout is registered and Sodium's globals block passed its check (decided once, at registration). */
 	private static volatile boolean terrainReady;
@@ -122,10 +123,10 @@ public final class TerrainEngine {
 	/**
 	 * Whether Distant Horizons builds its LOD colours without the face shade (DistantHorizonsShadeMixin): the terrain rule of
 	 * {@link #flatShade()} holds and the engine draws DH through the pack in this session. With a pack that has no {@code dh_}
-	 * program DH draws with its own shader and keeps its shade.
+	 * program, or when DH did not take the engine's render definition, DH draws with its own shader and keeps its shade. {@link #frameCheck} changes the answer. Any thread.
 	 */
 	public static boolean distantFlatShade() {
-		return extended && flatShade && distantServed;
+		return DISTANT_SHADE.flat();
 	}
 
 	/** Records whether the engine draws Distant Horizons through the pack in this session (the engine's pack load). */
@@ -233,13 +234,18 @@ public final class TerrainEngine {
 	 */
 	public static void frameCheck(boolean engineActive, @Nullable Object set, SodiumWorldRenderer renderer) {
 		latch(engineActive, set, renderer);
-		boolean distantShade = distantFlatShade();
 		// Compared with the answer DH last built under, not with the answer before the latch: distantServed changes at the pack's
 		// load, before the latch sees the new set, so a switch from a pack that serves DH to one that does not is caught here too.
-		if (distantShade != distantShadeBuilt && DistantHorizonsRuntime.active()) {
-			distantShadeBuilt = distantShade;
+		boolean flat = extended && flatShade && distantServed && !Engine.distantRefused();
+		if (flat != DISTANT_SHADE.flat() && DistantHorizonsRuntime.active() && DISTANT_SHADE.follow(flat, loadKeepsDistantBuffers())) {
 			dev.mcms.metal.distant.DistantHorizonsDriver.clearRenderData();
 		}
+	}
+
+	/** Whether a pack loads and Distant Horizons 3.5.0 waits for it with the engine's render definition in (ADR 0019). */
+	private static boolean loadKeepsDistantBuffers() {
+		return DistantHorizonsRuntime.needsRenderDefinition()
+			&& DistantDefinitionSwitch.keepsBuffers(Engine.get().state() == Engine.State.LOADING);
 	}
 
 	private static void latch(boolean engineActive, @Nullable Object set, SodiumWorldRenderer renderer) {

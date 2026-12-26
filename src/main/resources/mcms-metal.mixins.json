@@ -71,6 +71,7 @@
 		"DistantHorizonsRenderApiMixin",
 		"DistantHorizonsTerrainRenderMixin",
 		"DistantHorizons34TerrainRenderMixin",
+		"DistantHorizons35TerrainRenderMixin",
 		"DistantHorizonsClientApiMixin",
 		"DistantHorizonsDrawOffsetMixin",
 		"DistantHorizonsShadeMixin",

@@ -146,13 +146,19 @@ final class MixinAuditTest {
 	void everyRegisteredMixinFollowsTheInjectorRules() throws IOException {
 		Classes classes = new Classes(MixinAuditTest.class.getClassLoader());
 		List<String> problems = new ArrayList<>();
+		int auditedDh = 0;
 		for (String name : registered()) {
+			// The terrain hooks of older Distant Horizons releases are gated off on DH 3.5.0 (ADR 0019); their own passes are below.
 			if (name.startsWith("DistantHorizons")
-					&& !McmsMetalMixinPlugin.mixinApplies(name, "0.9.3", "3.3.4", true, true, true)) {
+					&& !McmsMetalMixinPlugin.mixinApplies(name, "0.9.3", "3.5.0", true, true, true)) {
 				continue;
+			}
+			if (name.startsWith("DistantHorizons")) {
+				auditedDh++;
 			}
 			problems.addAll(auditMixin(classes, name));
 		}
+		assertEquals(6, auditedDh, "expected the 6 DistantHorizons mixins of DH 3.5.0 (ADR 0019)");
 		assertNoProblems(problems);
 	}
 
@@ -177,16 +183,21 @@ final class MixinAuditTest {
 	}
 
 	@Test
+	void distantHorizonsMixinsFollowTheRulesAgainstDh334() throws IOException {
+		auditDistantHorizonsPass("mcms.audit.dh334", "3.3.4", "DistantHorizonsTerrainRenderMixin");
+	}
+
+	@Test
 	void distantHorizonsMixinsFollowTheRulesAgainstDh340() throws IOException {
-		auditDistantHorizonsPass("mcms.audit.dh340", "3.4.0");
+		auditDistantHorizonsPass("mcms.audit.dh340", "3.4.0", "DistantHorizons34TerrainRenderMixin");
 	}
 
 	@Test
 	void distantHorizonsMixinsFollowTheRulesAgainstDh341() throws IOException {
-		auditDistantHorizonsPass("mcms.audit.dh341", "3.4.1");
+		auditDistantHorizonsPass("mcms.audit.dh341", "3.4.1", "DistantHorizons34TerrainRenderMixin");
 	}
 
-	private void auditDistantHorizonsPass(String prop, String version) throws IOException {
+	private void auditDistantHorizonsPass(String prop, String version, String terrainHook) throws IOException {
 		String paths = System.getProperty(prop);
 		if (paths == null) {
 			throw new IllegalStateException("the DH " + version + " classpath comes from build.gradle: run the audit with Gradle");
@@ -202,14 +213,9 @@ final class MixinAuditTest {
 					problems.addAll(auditMixin(classes, name));
 				}
 			}
-			assertTrue(audited.contains("DistantHorizonsRenderApiMixin"),
-				"DH " + version + " audit must cover DistantHorizonsRenderApiMixin");
-			assertTrue(audited.contains("DistantHorizons34TerrainRenderMixin"),
-				"DH " + version + " audit must cover DistantHorizons34TerrainRenderMixin");
-			assertTrue(!audited.contains("DistantHorizonsTerrainRenderMixin"),
-				"DH 3.3.4 terrain render mixin must not apply on DH " + version);
-			assertTrue(audited.size() >= 7,
-				"DH " + version + " audit expected at least 7 DH mixins, audited: " + audited);
+			assertEquals(new TreeSet<>(List.of("DistantHorizonsRenderApiMixin", terrainHook, "DistantHorizonsClientApiMixin",
+				"DistantHorizonsDrawOffsetMixin", "DistantHorizonsShadeMixin", "DistantHorizonsNearClipMixin", "DistantHorizonsFarClipMixin")),
+				audited, "the DistantHorizons mixins of DH " + version);
 			assertNoProblems(problems);
 		}
 	}
