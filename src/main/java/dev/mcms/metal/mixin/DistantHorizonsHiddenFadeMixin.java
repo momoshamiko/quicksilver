@@ -12,7 +12,7 @@ import org.spongepowered.asm.mixin.injection.callback.CallbackInfo;
 /**
  * Skips Distant Horizons' fade of the game's far chunks while the pack draws DH's terrain and overwrites the main colour the fade writes
  * (ADR 0018, {@link HiddenEffects}). DH's level renderer mixin calls the two methods; {@code renderFadeFromApi}, another mod's explicit call, is
- * left alone. {@code require = 0}: without a hook DH draws that fade as before, and the picture is the same. Distant Horizons 3.4.1 only
+ * left alone. {@code require = 0}: without a hook DH draws that fade as before, and the picture is the same. Distant Horizons 3.4.1 and 3.5.0 only
  * ({@link McmsMetalMixinPlugin}), so these are not in {@link DistantHorizonsClientApiMixin}.
  */
 @Mixin(ClientApi.class)

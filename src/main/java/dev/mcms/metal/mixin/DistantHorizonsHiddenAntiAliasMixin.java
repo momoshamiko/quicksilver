@@ -20,7 +20,7 @@ import org.spongepowered.asm.mixin.injection.callback.CallbackInfo;
  * Skips Distant Horizons' anti-aliasing (and the sharpening it ends with) while the pack draws DH's terrain and overwrites it (ADR 0018,
  * {@link HiddenEffects}). DH blends each frame with the picture it kept from the last one, so the first frame that runs again clears both of
  * its history textures to DH's transparent colour. The skip and the clear are one handler: with {@code require = 0} neither can be there
- * without the other. {@code clearColor} does nothing for a texture DH has not made yet. Distant Horizons 3.4.1 only
+ * without the other. {@code clearColor} does nothing for a texture DH has not made yet. Distant Horizons 3.4.1 and 3.5.0 only
  * ({@link McmsMetalMixinPlugin}).
  */
 @Mixin(BlazeDhTaaRenderer.class)

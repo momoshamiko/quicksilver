@@ -65,7 +65,7 @@ public final class McmsMetalMixinPlugin implements IMixinConfigPlugin {
 		}
 		if (simpleName.startsWith("DistantHorizons") && !"DistantHorizonsRenderApiMixin".equals(simpleName)
 				&& dhVersion != null && !apply && !DistantHorizonsRuntime.supportedVersion(dhVersion)) {
-			System.out.println("[mcms-metal] Distant Horizons " + dhVersion + " is not 3.4.0 or 3.4.1, the versions "
+			System.out.println("[mcms-metal] Distant Horizons " + dhVersion + " is not 3.4.0, 3.4.1 or 3.5.0, the versions "
 				+ simpleName + " is written for");
 		}
 		System.out.println("[mcms-metal] " + simpleName + (apply ? " applied" : " off"));
@@ -96,12 +96,16 @@ public final class McmsMetalMixinPlugin implements IMixinConfigPlugin {
 			// Metal-as-Vulkan API detection applies across DH versions (guarded by require = 0).
 			return dhLoaded;
 		}
-		if (simpleName.equals("DistantHorizons34TerrainRenderMixin")) {
+		if (simpleName.equals("DistantHorizons34TerrainRenderMixin") || simpleName.equals("DistantHorizonsDrawOffsetMixin")) {
+			// ADR 0019: on 3.5.0 the engine draws the terrain itself and knows each draw's offset.
 			return dhLoaded && DistantHorizonsRuntime.is34(dhVersion);
 		}
+		if (simpleName.equals("DistantHorizons35TerrainRenderMixin")) {
+			return dhLoaded && DistantHorizonsRuntime.is350(dhVersion);
+		}
 		if (simpleName.startsWith("DistantHorizonsHidden")) {
-			// ADR 0018: checked against DH 3.4.1 only (3.4.0's effect classes were not available to check).
-			return dhLoaded && DistantHorizonsRuntime.is341(dhVersion);
+			// ADR 0018: checked against DH 3.4.1 and 3.5.0 (3.4.0's effect classes were not available to check).
+			return dhLoaded && (DistantHorizonsRuntime.is341(dhVersion) || DistantHorizonsRuntime.is350(dhVersion));
 		}
 		if (simpleName.startsWith("DistantHorizons")) {
 			return dhLoaded && DistantHorizonsRuntime.supportedVersion(dhVersion);

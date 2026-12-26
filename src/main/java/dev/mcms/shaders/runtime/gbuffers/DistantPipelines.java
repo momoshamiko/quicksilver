@@ -11,7 +11,6 @@ import com.mojang.renderpearl.api.pipeline.DepthStencilState;
 import com.mojang.renderpearl.api.pipeline.PrimitiveTopology;
 import dev.mcms.shaders.runtime.distant.DistantHorizonsRuntime;
 import dev.mcms.shaders.runtime.distant.DistantVertices;
-import java.util.ArrayList;
 import java.util.List;
 import java.util.Optional;
 import net.minecraft.resources.Identifier;
@@ -27,7 +26,8 @@ import org.jspecify.annotations.Nullable;
  * DH's terrain vertex (16 bytes in DH 3.3.4 via {@link #FORMAT}, 24 bytes in DH 3.4.0 via {@link #FORMAT_24} whose first
  * 16 bytes match {@link DistantVertices}), counter-clockwise triangles culled as DH culls them, and the reverse-Z depth
  * test DH uses ({@code GREATER_THAN}, DH's {@code EDhDepthTest.GREATER} with depth direction REVERSE_Z). The plans match
- * DH's real pipelines by name and vertex stride (16 or 24), so DH's own objects draw through them.
+ * DH's real pipelines by name and vertex stride (16 or 24), so DH's own objects draw through them. DH 3.5.0's own pipelines have no
+ * vertex buffer, so there the engine draws with its own two of the same names ({@link #drawn}, ADR 0019).
  *
  * <p>{@link #FORMAT} (DH 3.3.4) is registered with {@link VertexLayoutRegistry} at {@link DistantVertices#layout()}, and
  * {@link #FORMAT_24} (DH 3.4.0) at {@link DistantVertices#layout24()}, so the pack's {@code dh_} programs decode each
@@ -113,27 +113,38 @@ public final class DistantPipelines {
 	 */
 	public static List<RenderPipeline> pipelines(int vertexStride) {
 		VertexFormat format = vertexStride == DistantHorizonsRuntime.STRIDE_340 ? FORMAT_24 : FORMAT;
-		List<RenderPipeline> out = new ArrayList<>(2);
-		out.add(RenderPipeline.builder()
-			.withLocation(Identifier.fromNamespaceAndPath(NAMESPACE, OPAQUE))
+		Identifier vertex = Identifier.fromNamespaceAndPath(NAMESPACE, "terrain/blaze/vert");
+		Identifier fragment = Identifier.fromNamespaceAndPath(NAMESPACE, "terrain/blaze/frag");
+		return List.of(pipeline(true, format, vertex, fragment), pipeline(false, format, vertex, fragment));
+	}
+
+	/**
+	 * The pipeline the engine draws DH 3.5.0's terrain with (ADR 0019): the name, layout and state of the planned one, so its draws take that
+	 * plan. The game compiles it, so unlike a planned one it needs shaders of this mod.
+	 */
+	public static RenderPipeline drawn(boolean opaque) {
+		return opaque ? Drawn.OPAQUE_TERRAIN : Drawn.TRANSPARENT_TERRAIN;
+	}
+
+	private static RenderPipeline pipeline(boolean opaque, VertexFormat format, Identifier vertex, Identifier fragment) {
+		return RenderPipeline.builder()
+			.withLocation(Identifier.fromNamespaceAndPath(NAMESPACE, opaque ? OPAQUE : TRANSPARENT))
 			.withCull(true)
-			.withVertexShader(Identifier.fromNamespaceAndPath(NAMESPACE, "terrain/blaze/vert"))
-			.withFragmentShader(Identifier.fromNamespaceAndPath(NAMESPACE, "terrain/blaze/frag"))
+			.withVertexShader(vertex)
+			.withFragmentShader(fragment)
 			.withDepthStencilState(new DepthStencilState(CompareOp.GREATER_THAN, true, 0f, 0f))
 			.withPrimitiveTopology(PrimitiveTopology.TRIANGLES)
 			.withVertexBinding(0, format)
-			.withColorTargetState(ColorTargetState.DEFAULT)
-			.build());
-		out.add(RenderPipeline.builder()
-			.withLocation(Identifier.fromNamespaceAndPath(NAMESPACE, TRANSPARENT))
-			.withCull(true)
-			.withVertexShader(Identifier.fromNamespaceAndPath(NAMESPACE, "terrain/blaze/vert"))
-			.withFragmentShader(Identifier.fromNamespaceAndPath(NAMESPACE, "terrain/blaze/frag"))
-			.withDepthStencilState(new DepthStencilState(CompareOp.GREATER_THAN, true, 0f, 0f))
-			.withPrimitiveTopology(PrimitiveTopology.TRIANGLES)
-			.withVertexBinding(0, format)
-			.withColorTargetState(new ColorTargetState(Optional.of(BlendFunction.TRANSLUCENT), -1))
-			.build());
-		return out;
+			.withColorTargetState(opaque ? ColorTargetState.DEFAULT : new ColorTargetState(Optional.of(BlendFunction.TRANSLUCENT), -1))
+			.build();
+	}
+
+	private static final class Drawn {
+		private static final Identifier SHADER = Identifier.fromNamespaceAndPath("quicksilver", "distant_terrain");
+		static final RenderPipeline OPAQUE_TERRAIN = pipeline(true, FORMAT_24, SHADER, SHADER);
+		static final RenderPipeline TRANSPARENT_TERRAIN = pipeline(false, FORMAT_24, SHADER, SHADER);
+
+		private Drawn() {
+		}
 	}
 }

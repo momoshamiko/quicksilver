@@ -2,7 +2,7 @@ plugins {
 	id 'net.fabricmc.fabric-loom' version "${loom_version}"
 }
 
-version = '0.3.5'
+version = '0.3.6'
 group = 'dev.mcms'
 
 // The public name (chosen 2026-10-16): the jar is quicksilver-<version>.jar. The Gradle project keeps the folder's name.
@@ -30,8 +30,14 @@ repositories {
 
 configurations {
 	// Secondary Sodium pass placeholder for 26.4 (ADR 0013): Sodium 0.9.4+mc26.4 (Q5eO2uNw) is the sole 26.4 release.
-	// Distant Horizons 3.4.1-26.4 (6z84fgxm, ADR 0015) is the 26.4 compile/test target; McmsMetalMixinPlugin skips all
-	// DistantHorizons* mixins at runtime when DH is absent.
+	// Distant Horizons 3.5.0-26.4.1 (uKIztHql, ADR 0019) is the 26.4 compile/test target; McmsMetalMixinPlugin skips all
+	// DistantHorizons* mixins at runtime when DH is absent. 3.4.1-26.4 (6z84fgxm, ADR 0015) stays supported: the mixin audit
+	// and checkDhReleases read it from its own classpath, so its classes never mix with 3.5.0's.
+	mixinAuditDh341 {
+		canBeResolved = true
+		canBeConsumed = false
+		transitive = false
+	}
 }
 
 dependencies {
@@ -39,10 +45,11 @@ dependencies {
 	implementation "net.fabricmc:fabric-loader:${loader_version}"
 	// The mixin targets. Minecraft 26.x is unobfuscated, so these jars compile as they are.
 	compileOnly 'maven.modrinth:sodium:Q5eO2uNw'           // Sodium 0.9.4+mc26.4 (ADR 0013)
-	compileOnly 'maven.modrinth:distanthorizons:6z84fgxm'  // Distant Horizons 3.4.1-26.4 (ADR 0015)
+	compileOnly 'maven.modrinth:distanthorizons:uKIztHql'  // Distant Horizons 3.5.0-26.4.1 (ADR 0019)
+	mixinAuditDh341 'maven.modrinth:distanthorizons:6z84fgxm'  // Distant Horizons 3.4.1-26.4 (ADR 0015)
 	// The mixin audit (MixinAuditTest) reads the targets' bytecode from the test classpath; no test starts the game.
 	testImplementation 'maven.modrinth:sodium:Q5eO2uNw'
-	testImplementation 'maven.modrinth:distanthorizons:6z84fgxm'
+	testImplementation 'maven.modrinth:distanthorizons:uKIztHql'
 	testImplementation platform('org.junit:junit-bom:6.1.3')
 	testImplementation 'org.junit.jupiter:junit-jupiter'
 	testRuntimeOnly 'org.junit.platform:junit-platform-launcher'
@@ -101,11 +108,15 @@ test {
 	if (project.hasProperty('corpus') || project.hasProperty('gpuTests')) outputs.upToDateWhen { false }
 	jvmArgs '--enable-native-access=ALL-UNNAMED'
 	maxHeapSize = '2g'
+	// The second audit pass (Distant Horizons 3.4.1) gets its own classpath: that jar, Minecraft and the mod's classes.
+	inputs.files project.configurations.mixinAuditDh341
 	doFirst { Test t ->
 		def minecraft = project.configurations.testRuntimeClasspath.files.findAll { it.name.startsWith('minecraft-merged-deobf') }
 		if (minecraft.isEmpty()) {
 			throw new GradleException('the Minecraft jar is not on the test classpath')
 		}
+		def dh341 = project.configurations.mixinAuditDh341.files + minecraft + project.sourceSets.main.output.files
+		t.systemProperty 'mcms.audit.dh341', dh341.collect { it.absolutePath }.join(File.pathSeparator)
 	}
 	testLogging {
 		events 'failed', 'skipped'
@@ -180,5 +191,37 @@ tasks.register('checkSodiumReleases') {
 }
 tasks.named('check') { dependsOn 'checkSodiumReleases' }
 
-// Distant Horizons 3.4.1-26.4 (6z84fgxm, ADR 0015) is the sole 26.4 DH release and is compiled and audited directly on
-// the primary compile/test classpath (MixinAuditTest asserts all 11 DistantHorizons* mixins against it).
+// Distant Horizons 3.4.1 compile check: the normal compile uses 3.5.0 (uKIztHql, ADR 0019). This task javac-compiles the sources that
+// also run on 3.4.1 (6z84fgxm) with the 3.5.0 jar off the classpath, so a class or method only 3.5.0 has fails the build here instead
+// of in the game. Left out: the render definition and its parts, which only 3.5.0 loads.
+tasks.register('checkDhReleases') {
+	dependsOn 'classes'
+	def sources = fileTree('src/main/java') {
+		include 'dev/mcms/metal/distant/DistantHorizonsDriver.java'
+		include 'dev/mcms/shaders/runtime/distant/**'
+		include 'dev/mcms/metal/mixin/DistantHorizons*.java'
+		exclude 'dev/mcms/metal/mixin/DistantHorizons35*.java'
+	}
+	inputs.files sources, configurations.mixinAuditDh341
+	outputs.upToDateWhen { false }
+	doLast {
+		def pinJar = configurations.compileClasspath.files.find { it.name.endsWith('.jar') && it.name.contains('uKIztHql') }
+		if (pinJar == null) throw new GradleException('the Distant Horizons 3.5.0 compile jar (uKIztHql) is not on compileClasspath')
+		def dhJar = configurations.mixinAuditDh341.files.find { it.name.endsWith('.jar') && it.name.contains('6z84fgxm') }
+		if (dhJar == null) throw new GradleException('the Distant Horizons 3.4.1 jar (6z84fgxm) is not in mixinAuditDh341')
+		def mainClasses = sourceSets.main.output.files.findAll { it.isDirectory() }.join(File.pathSeparator)
+		def cp = [dhJar.absolutePath, mainClasses] + configurations.compileClasspath.files.findAll { it != pinJar }.collect { it.absolutePath }
+		def javac = new File(org.gradle.internal.jvm.Jvm.current().getJavaHome(), 'bin/javac').absolutePath
+		def out = layout.buildDirectory.dir('checkDhReleases-3.4.1').get().asFile
+		if (out.exists()) out.deleteDir()
+		out.mkdirs()
+		def cmd = [javac, '--release', '25', '-nowarn', '-d', out.absolutePath, '-cp', cp.join(File.pathSeparator)]
+		sources.each { File f -> cmd.add(f.absolutePath) }
+		def result = new ProcessBuilder(cmd).redirectErrorStream(true).start()
+		def text = result.inputStream.text
+		if (result.waitFor() != 0) {
+			throw new GradleException("the Distant Horizons-facing classes do not compile against DH 3.4.1 (ADR 0015):\n" + text)
+		}
+	}
+}
+tasks.named('check') { dependsOn 'checkDhReleases' }

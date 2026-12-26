@@ -9,8 +9,8 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 import org.junit.jupiter.api.Test;
 
 /**
- * Version gating and vertex stride selection for Distant Horizons 3.4.0 and 3.4.1 on MC 26.4
- * ({@link DistantHorizonsRuntime}, ADR 0015).
+ * Version gating and vertex stride selection for Distant Horizons 3.4.0, 3.4.1 and 3.5.0 on MC 26.4
+ * ({@link DistantHorizonsRuntime}, ADR 0015, ADR 0019).
  */
 class DistantHorizonsRuntimeTest {
 
@@ -46,7 +46,15 @@ class DistantHorizonsRuntimeTest {
 		assertTrue(DistantHorizonsRuntime.is34("3.4.1+mc26.4"));
 		assertFalse(DistantHorizonsRuntime.is34("3.3.4"));
 		assertFalse(DistantHorizonsRuntime.is34("3.4.2"));
+		assertFalse(DistantHorizonsRuntime.is34("3.5.0"));
 		assertFalse(DistantHorizonsRuntime.is34(null));
+
+		assertTrue(DistantHorizonsRuntime.is350("3.5.0"));
+		assertTrue(DistantHorizonsRuntime.is350("3.5.0+mc26.4.1"));
+		assertFalse(DistantHorizonsRuntime.is350("3.4.1"));
+		assertFalse(DistantHorizonsRuntime.is350("3.5.1"));
+		assertFalse(DistantHorizonsRuntime.is350(""));
+		assertFalse(DistantHorizonsRuntime.is350(null));
 
 		assertFalse(DistantHorizonsRuntime.supportedVersion("3.3.4"));
 		assertFalse(DistantHorizonsRuntime.supportedVersion("3.3.4+mc26.3"));
@@ -56,7 +64,8 @@ class DistantHorizonsRuntimeTest {
 		assertTrue(DistantHorizonsRuntime.supportedVersion("3.4.1+mc26.4"));
 		assertFalse(DistantHorizonsRuntime.supportedVersion("3.3.5"));
 		assertFalse(DistantHorizonsRuntime.supportedVersion("3.4.2"));
-		assertFalse(DistantHorizonsRuntime.supportedVersion("3.5.0"));
+		assertTrue(DistantHorizonsRuntime.supportedVersion("3.5.0"));
+		assertFalse(DistantHorizonsRuntime.supportedVersion("3.5.1"));
 		assertFalse(DistantHorizonsRuntime.supportedVersion(""));
 		assertFalse(DistantHorizonsRuntime.supportedVersion(null));
 	}
@@ -70,12 +79,14 @@ class DistantHorizonsRuntimeTest {
 		assertEquals(24, DistantHorizonsRuntime.vertexStrideFor("3.4.1"));
 		assertEquals(24, DistantHorizonsRuntime.vertexStrideFor("3.4.1+mc26.4"));
 		assertEquals(16, DistantHorizonsRuntime.vertexStrideFor("3.3.5"));
-		assertEquals(16, DistantHorizonsRuntime.vertexStrideFor("3.5.0"));
+		assertEquals(24, DistantHorizonsRuntime.vertexStrideFor("3.5.0"));
+		assertEquals(16, DistantHorizonsRuntime.vertexStrideFor("3.5.1"));
 		assertEquals(16, DistantHorizonsRuntime.vertexStrideFor(""));
 		assertEquals(16, DistantHorizonsRuntime.vertexStrideFor(null));
 
 		assertNull(DistantHorizonsRuntime.installedVersion());
 		assertEquals(16, DistantHorizonsRuntime.activeVertexStride());
 		assertFalse(DistantHorizonsRuntime.active());
+		assertFalse(DistantHorizonsRuntime.needsRenderDefinition());
 	}
 }

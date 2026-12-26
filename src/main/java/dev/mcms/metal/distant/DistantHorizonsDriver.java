@@ -18,7 +18,7 @@ import org.slf4j.LoggerFactory;
 
 /**
  * The Distant Horizons calls of the shader engine (plan.md E7, "Distant Horizons, as built"). Everything here touches DH's classes, so
- * it runs only while Distant Horizons 3.4.0 or 3.4.1 runs: the engine calls it only when
+ * it runs only while Distant Horizons 3.4.0, 3.4.1 or 3.5.0 runs: the engine calls it only when
  * {@link dev.mcms.shaders.runtime.distant.DistantHorizonsRuntime#active()}, and the mixins that call it are gated to those versions
  * ({@code McmsMetalMixinPlugin}).
  *
@@ -149,7 +149,7 @@ public final class DistantHorizonsDriver {
 	}
 
 	/**
-	 * DH's terrain render head (the mixins on {@code BlazeDhTerrainRenderer.render} for DH 3.3.4 and 3.4.0). Each pass tells
+	 * DH's terrain render head (the mixin on {@code BlazeDhTerrainRenderer.render}, and {@link PackTerrainRenderer} on DH 3.5.0). Each pass tells
 	 * the engine which DH pass the render pass that follows is, so the redirect picks the phase: the opaque one draws into
 	 * the DISTANT phase, the transparent one into TRANSLUCENT. The opaque pass also hands the engine DH's projection and clip
 	 * planes for the frame's {@code QsDh} block.
@@ -197,7 +197,7 @@ public final class DistantHorizonsDriver {
 		return Engine.get().distantEffects().skips(effect, engineCall);
 	}
 
-	/** DH's model position of the draw about to run (the mixin on the event parameter's update, once per draw). */
+	/** DH's model position of the draw about to run (the mixin on the event parameter's update, or {@link PackTerrainRenderer}; once per draw). */
 	public static void onDrawOffset(float x, float y, float z) {
 		Engine.get().distantDrawOffset(x, y, z);
 	}

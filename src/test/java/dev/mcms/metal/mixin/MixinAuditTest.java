@@ -147,9 +147,10 @@ final class MixinAuditTest {
 		int auditedSodium = 0;
 		int auditedDh = 0;
 		for (String name : registered()) {
-			// BufferArena leak workaround mixins are gated off on Sodium 0.9.4+ (SodiumAdapter.needsArenaLeakWorkaround).
-			if (name.startsWith("Sodium")
-					&& !McmsMetalMixinPlugin.mixinApplies(name, "0.9.4", "3.4.1", true, true, true)) {
+			// BufferArena leak workaround mixins are gated off on Sodium 0.9.4+ (SodiumAdapter.needsArenaLeakWorkaround), and DH 3.4's
+			// two terrain mixins on DH 3.5.0 (ADR 0019).
+			if ((name.startsWith("Sodium") || name.startsWith("DistantHorizons"))
+					&& !McmsMetalMixinPlugin.mixinApplies(name, "0.9.4", "3.5.0", true, true, true)) {
 				continue;
 			}
 			if (name.startsWith("Sodium")) {
@@ -161,8 +162,33 @@ final class MixinAuditTest {
 			problems.addAll(auditMixin(classes, name));
 		}
 		assertTrue(auditedSodium >= 20, "expected at least 20 active Sodium mixins audited against 0.9.4+mc26.4, got " + auditedSodium);
-		assertEquals(11, auditedDh, "expected all 11 DistantHorizons mixins audited against 3.4.1-26.4 (ADR 0015, ADR 0018)");
+		assertEquals(10, auditedDh, "expected the 10 DistantHorizons mixins of DH 3.5.0 audited against 3.5.0-26.4.1 (ADR 0019)");
 		assertNoProblems(problems);
+	}
+
+	@Test
+	void theDistantHorizonsMixinsFollowTheRulesAgainstDh341() throws IOException {
+		String paths = System.getProperty("mcms.audit.dh341");
+		if (paths == null) {
+			throw new IllegalStateException("the DH 3.4.1 classpath comes from build.gradle: run the audit with Gradle");
+		}
+		List<URL> urls = new ArrayList<>();
+		for (String path : paths.split(File.pathSeparator)) {
+			urls.add(Path.of(path).toUri().toURL());
+		}
+		try (URLClassLoader loader = new URLClassLoader(urls.toArray(URL[]::new), ClassLoader.getPlatformClassLoader())) {
+			Classes classes = new Classes(loader);
+			List<String> problems = new ArrayList<>();
+			Set<String> audited = new TreeSet<>();
+			for (String name : registered()) {
+				if (name.startsWith("DistantHorizons") && McmsMetalMixinPlugin.mixinApplies(name, "0.9.4", "3.4.1", true, true, true)) {
+					audited.add(name);
+					problems.addAll(auditMixin(classes, name));
+				}
+			}
+			assertEquals(11, audited.size(), "expected the 11 DistantHorizons mixins of DH 3.4.1 (ADR 0015, ADR 0018): " + audited);
+			assertNoProblems(problems);
+		}
 	}
 
 	@Test

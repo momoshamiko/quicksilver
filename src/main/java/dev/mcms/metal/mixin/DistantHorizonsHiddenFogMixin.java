@@ -14,7 +14,7 @@ import org.spongepowered.asm.mixin.injection.callback.CallbackInfo;
 /**
  * Skips Distant Horizons' fog pass while the pack draws DH's terrain and
  * overwrites it (ADR 0018, {@link HiddenEffects}). {@code require = 0}: without the hook DH draws the effect as before, and the picture is
- * the same. Distant Horizons 3.4.1 only ({@link McmsMetalMixinPlugin}).
+ * the same. Distant Horizons 3.4.1 and 3.5.0 only ({@link McmsMetalMixinPlugin}).
  */
 @Mixin(BlazeDhFogRenderer.class)
 abstract class DistantHorizonsHiddenFogMixin {

@@ -5,7 +5,7 @@ import net.fabricmc.loader.api.FabricLoader;
 import org.jspecify.annotations.Nullable;
 
 /**
- * Whether a supported Distant Horizons 3.4 release (3.4.0 or 3.4.1, ADR 0015) runs and draws its terrain in this session
+ * Whether a supported Distant Horizons release (3.4.0 or 3.4.1, ADR 0015; 3.5.0, ADR 0019) runs and draws its terrain in this session
  * (plan.md E7, "Decisions" item 8): the mod is loaded at a version the engine is written for, and its "render LODs"
  * option is on. The pack's macros ({@code DISTANT_HORIZONS}, {@code DH_BLOCK_*}) follow this, so a pack sees the define
  * exactly when DH draws.
@@ -16,13 +16,14 @@ import org.jspecify.annotations.Nullable;
  */
 public final class DistantHorizonsRuntime {
 
-	/** The mod id and the Distant Horizons versions the engine's DH code knows (3.4.0 and 3.4.1 on MC 26.4). */
+	/** The mod id and the Distant Horizons versions the engine's DH code knows (3.4.0, 3.4.1 and 3.5.0 on MC 26.4). */
 	public static final String MOD_ID = "distanthorizons";
 	public static final String VERSION_334 = "3.3.4";
 	public static final String VERSION_340 = "3.4.0";
 	public static final String VERSION_341 = "3.4.1";
+	public static final String VERSION_350 = "3.5.0";
 
-	/** Terrain vertex strides in bytes (16 in legacy 3.3.4, 24 in 3.4.0 and 3.4.1). */
+	/** Terrain vertex strides in bytes: 16 in legacy 3.3.4, 24 in 3.4.0 and 3.4.1 and in 3.5.0 with the engine's render definition. */
 	public static final int STRIDE_334 = 16;
 	public static final int STRIDE_340 = 24;
 
@@ -58,14 +59,19 @@ public final class DistantHorizonsRuntime {
 		return is340(version) || is341(version);
 	}
 
-	/** Whether {@code version} is one of the Distant Horizons versions supported on MC 26.4 (3.4.0 or 3.4.1). */
-	public static boolean supportedVersion(@Nullable String version) {
-		return is34(version);
+	/** Whether {@code version} names Distant Horizons 3.5.0 (ignoring any {@code +...} build suffix). */
+	public static boolean is350(@Nullable String version) {
+		return VERSION_350.equals(baseVersion(version));
 	}
 
-	/** Terrain vertex stride in bytes for {@code version}: 24 for DH 3.4.0 / 3.4.1, 16 otherwise. */
+	/** Whether {@code version} is one of the Distant Horizons versions supported on MC 26.4 (3.4.0, 3.4.1 or 3.5.0). */
+	public static boolean supportedVersion(@Nullable String version) {
+		return is34(version) || is350(version);
+	}
+
+	/** Bytes of one terrain vertex a pack draws on {@code version}: 24 on the supported versions, 16 otherwise. */
 	public static int vertexStrideFor(@Nullable String version) {
-		return is34(version) ? STRIDE_340 : STRIDE_334;
+		return supportedVersion(version) ? STRIDE_340 : STRIDE_334;
 	}
 
 	/** Installed Distant Horizons version string, or null when DH is absent or Fabric is not booted. */
@@ -82,14 +88,29 @@ public final class DistantHorizonsRuntime {
 		}
 	}
 
-	/** Terrain vertex stride for the installed Distant Horizons release (24 for DH 3.4.0 / 3.4.1, 16 otherwise). */
+	/** {@link #vertexStrideFor} of the installed Distant Horizons release. */
 	public static int activeVertexStride() {
 		return vertexStrideFor(installedVersion());
 	}
 
-	/** Whether DH 3.4.0 or 3.4.1 is loaded and its rendering is enabled. False without DH. */
+	/**
+	 * Whether the installed DH builds vertices for a pack only under the engine's own render definition (3.5.0, ADR 0019). Asked every
+	 * frame, so the version is read once.
+	 */
+	public static boolean needsRenderDefinition() {
+		return Installed.IS_350;
+	}
+
+	/** Whether a supported DH release is loaded and its rendering is enabled. False without DH. */
 	public static boolean active() {
 		return supportedVersion(installedVersion()) && Settings.renderingEnabled();
+	}
+
+	private static final class Installed {
+		static final boolean IS_350 = is350(installedVersion());
+
+		private Installed() {
+		}
 	}
 
 	/** DH's config, read only once DH is known to be loaded. */

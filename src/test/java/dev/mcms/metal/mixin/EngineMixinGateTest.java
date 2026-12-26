@@ -89,7 +89,19 @@ class EngineMixinGateTest {
 			assertFalse(McmsMetalMixinPlugin.mixinApplies("DistantHorizons34TerrainRenderMixin", "0.9.4", dh34, true, false, true));
 			assertFalse(McmsMetalMixinPlugin.mixinApplies("DistantHorizonsShadeMixin", "0.9.4", dh34, true, false, true));
 		}
-		for (String unsupported : new String[] {"3.3.4", "3.3.5", "3.4.2", "3.5.0"}) {
+		for (String dh35 : new String[] {"3.5.0", "3.5.0+mc26.4.1"}) {
+			assertTrue(McmsMetalMixinPlugin.mixinApplies("DistantHorizons35TerrainRenderMixin", "0.9.4", dh35, true, true, true));
+			assertFalse(McmsMetalMixinPlugin.mixinApplies("DistantHorizons34TerrainRenderMixin", "0.9.4", dh35, true, true, true));
+			assertFalse(McmsMetalMixinPlugin.mixinApplies("DistantHorizonsDrawOffsetMixin", "0.9.4", dh35, true, true, true));
+			for (String shared : new String[] {"DistantHorizonsShadeMixin", "DistantHorizonsClientApiMixin", "DistantHorizonsNearClipMixin",
+					"DistantHorizonsFarClipMixin", "DistantHorizonsRenderApiMixin"}) {
+				assertTrue(McmsMetalMixinPlugin.mixinApplies(shared, "0.9.4", dh35, true, true, true), shared + " on " + dh35);
+			}
+		}
+		for (String other : new String[] {"3.3.4", "3.4.0", "3.4.1+mc26.4", "3.4.2", "3.5.1"}) {
+			assertFalse(McmsMetalMixinPlugin.mixinApplies("DistantHorizons35TerrainRenderMixin", "0.9.4", other, true, true, true), other);
+		}
+		for (String unsupported : new String[] {"3.3.4", "3.3.5", "3.4.2", "3.5.1"}) {
 			assertFalse(McmsMetalMixinPlugin.mixinApplies("DistantHorizons34TerrainRenderMixin", "0.9.4", unsupported, true, true, true));
 			assertFalse(McmsMetalMixinPlugin.mixinApplies("DistantHorizonsShadeMixin", "0.9.4", unsupported, true, true, true));
 			assertTrue(McmsMetalMixinPlugin.mixinApplies("DistantHorizonsRenderApiMixin", "0.9.4", unsupported, true, true, true));
@@ -97,12 +109,13 @@ class EngineMixinGateTest {
 	}
 
 	@Test
-	void theHiddenEffectHooksApplyOnlyToTheReleaseTheyWereCheckedOn() {
+	void theHiddenEffectHooksApplyOnlyToTheReleasesTheyWereCheckedOn() {
 		for (String name : new String[] {"DistantHorizonsHiddenSsaoMixin", "DistantHorizonsHiddenFogMixin",
 			"DistantHorizonsHiddenAntiAliasMixin", "DistantHorizonsHiddenFadeMixin"}) {
 			assertTrue(McmsMetalMixinPlugin.mixinApplies(name, "0.9.4", "3.4.1", true, true, true), name);
 			assertTrue(McmsMetalMixinPlugin.mixinApplies(name, "0.9.4", "3.4.1+mc26.4", true, true, true), name);
-			for (String other : new String[] {"3.3.4", "3.4.0", "3.4.0+mc26.3", "3.4.2", "3.5.0"}) {
+			assertTrue(McmsMetalMixinPlugin.mixinApplies(name, "0.9.4", "3.5.0", true, true, true), name);
+			for (String other : new String[] {"3.3.4", "3.4.0", "3.4.0+mc26.3", "3.4.2", "3.5.1"}) {
 				assertFalse(McmsMetalMixinPlugin.mixinApplies(name, "0.9.4", other, true, true, true), name + " on " + other);
 			}
 			assertFalse(McmsMetalMixinPlugin.mixinApplies(name, "0.9.4", null, true, false, true), name + " without DH");

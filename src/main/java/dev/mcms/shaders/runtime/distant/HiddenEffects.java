@@ -21,7 +21,7 @@ public final class HiddenEffects {
 
 	private static final Logger LOG = LoggerFactory.getLogger("Quicksilver");
 
-	/** DH's effects whose result the pack overwrites. The far fade is not one: in DH 3.4.1 it draws nothing. */
+	/** DH's effects whose result the pack overwrites. The far fade is not one: in DH 3.4.1 and 3.5.0 it draws nothing. */
 	public enum Effect { SSAO, FOG, ANTI_ALIAS, VANILLA_FADE }
 
 	private final boolean enabled;
