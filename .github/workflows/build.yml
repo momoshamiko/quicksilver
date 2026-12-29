@@ -11,10 +11,11 @@ permissions:
   contents: read
 
 concurrency:
-  # Keep each protected-branch push and release tag in its own concurrency group
-  # so rapid pushes on main / mc-* never supersede a pending intermediate commit.
+  # Keep each protected-branch push in its own concurrency group so rapid pushes
+  # on main / mc-* never supersede a pending intermediate commit, while keeping
+  # runs for the same v* tag serialized under one ref group.
   group: >-
-    ${{ (startsWith(github.ref, 'refs/tags/v') || github.ref == 'refs/heads/main' || startsWith(github.ref, 'refs/heads/mc-'))
+    ${{ (github.ref == 'refs/heads/main' || startsWith(github.ref, 'refs/heads/mc-'))
     && format('quicksilver-{0}-{1}', github.ref, github.run_id)
     || format('quicksilver-{0}', github.ref) }}
   cancel-in-progress: ${{ !startsWith(github.ref, 'refs/tags/v') && github.ref != 'refs/heads/main' && !startsWith(github.ref, 'refs/heads/mc-') }}
