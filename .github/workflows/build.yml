@@ -2,7 +2,7 @@ name: build
 
 on:
   push:
-    branches: ['**']
+    branches: ['main', 'mc-*']
     tags: ['v*']
   pull_request:
   workflow_dispatch:
@@ -10,8 +10,143 @@ on:
 permissions:
   contents: read
 
+concurrency:
+  # Keep each protected-branch push in its own concurrency group so rapid pushes
+  # on main / mc-* never supersede a pending intermediate commit, while keeping
+  # runs for the same v* tag serialized under one ref group.
+  group: >-
+    ${{ (github.ref == 'refs/heads/main' || startsWith(github.ref, 'refs/heads/mc-'))
+    && format('quicksilver-{0}-{1}', github.ref, github.run_id)
+    || format('quicksilver-{0}', github.ref) }}
+  cancel-in-progress: ${{ !startsWith(github.ref, 'refs/tags/v') && github.ref != 'refs/heads/main' && !startsWith(github.ref, 'refs/heads/mc-') }}
+
 jobs:
+  check:
+    runs-on: ubuntu-26.04-arm
+    permissions:
+      contents: read
+      actions: read
+    outputs:
+      version: ${{ steps.version.outputs.version }}
+      reuse_run_id: ${{ steps.reuse.outputs.run_id }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Version from build.gradle
+        id: version
+        run: |
+          ver=$(sed -n "s/^version = '\(.*\)'\$/\1/p" build.gradle)
+          if [ -z "$ver" ]; then
+            echo "could not read version from build.gradle" >&2
+            exit 1
+          fi
+          echo "version=$ver" >> "$GITHUB_OUTPUT"
+      - name: Check for existing verified build artifact
+        id: reuse
+        env:
+          GH_TOKEN: ${{ github.token }}
+          EVENT_NAME: ${{ github.event_name }}
+          REF: ${{ github.ref }}
+          SHA: ${{ github.sha }}
+          REPO: ${{ github.repository }}
+          CURRENT_RUN_ID: ${{ github.run_id }}
+        run: |
+          # Reuse an existing macOS build artifact for this exact commit SHA so
+          # tagging a commit that was already built and tested on main / mc-*
+          # does not pay for a second macOS build.
+          #
+          # Security boundary:
+          # - For v* tag releases and workflow_dispatch, ONLY accept a completed,
+          #   successful `push` run of build.yml from the same repository on a
+          #   trusted release branch (main or mc-*) with an unexpired
+          #   `quicksilver` artifact.
+          # - Never reuse artifacts from pull_request, forks, tags, or manual runs.
+          # - Any transient GitHub API failure falls back to a fresh macOS build.
+          if [ "$EVENT_NAME" = "push" ] && [[ "$REF" == refs/tags/v* ]]; then
+            mode="tag"
+          elif [ "$EVENT_NAME" = "workflow_dispatch" ]; then
+            mode="dispatch"
+          else
+            echo "run_id=" >> "$GITHUB_OUTPUT"
+            echo "Fresh build required for event=$EVENT_NAME ref=$REF"
+            exit 0
+          fi
+
+          python3 - "$mode" <<'PY' >> "$GITHUB_OUTPUT"
+          import json
+          import os
+          import subprocess
+          import sys
+
+          mode = sys.argv[1]
+          repo = os.environ["REPO"]
+          sha = os.environ["SHA"]
+          current_run_id = int(os.environ["CURRENT_RUN_ID"])
+
+          def trusted_branch(branch: str) -> bool:
+              return branch == "main" or branch.startswith("mc-")
+
+          chosen = ""
+          try:
+              raw = subprocess.check_output(
+                  [
+                      "gh",
+                      "api",
+                      "--paginate",
+                      "--slurp",
+                      f"repos/{repo}/actions/workflows/build.yml/runs?head_sha={sha}&event=push&status=completed&per_page=100",
+                  ],
+                  text=True,
+              )
+              pages = json.loads(raw)
+              runs = [run for page in pages for run in page.get("workflow_runs", [])]
+
+              for run in runs:
+                  rid = int(run["id"])
+                  if rid == current_run_id:
+                      continue
+                  if run.get("conclusion") != "success":
+                      continue
+                  if (run.get("head_repository") or {}).get("full_name") != repo:
+                      continue
+                  branch = run.get("head_branch") or ""
+                  if not trusted_branch(branch):
+                      continue
+                  arts_raw = subprocess.check_output(
+                      [
+                          "gh",
+                          "api",
+                          "--paginate",
+                          "--slurp",
+                          f"repos/{repo}/actions/runs/{rid}/artifacts?per_page=100",
+                      ],
+                      text=True,
+                  )
+                  art_pages = json.loads(arts_raw)
+                  arts = [a for page in art_pages for a in page.get("artifacts", [])]
+                  if any(a.get("name") == "quicksilver" and not a.get("expired") for a in arts):
+                      chosen = str(rid)
+                      print(
+                          f"Reusing unexpired quicksilver artifact from push run {rid} (branch={branch}, sha={sha[:12]})",
+                          file=sys.stderr,
+                      )
+                      break
+          except (subprocess.CalledProcessError, json.JSONDecodeError, OSError) as exc:
+              print(
+                  f"Artifact lookup failed ({exc}); falling back to a fresh macOS build.",
+                  file=sys.stderr,
+              )
+              chosen = ""
+
+          if not chosen:
+              print(f"No reusable push artifact found for sha={sha[:12]} (mode={mode}); running macOS build.", file=sys.stderr)
+          print(f"run_id={chosen}")
+          PY
+
   build:
+    needs: check
+    if: needs.check.outputs.reuse_run_id == ''
     runs-on: macos-26
     outputs:
       version: ${{ steps.version.outputs.version }}
@@ -57,14 +192,57 @@ jobs:
             libmcmsmetal.dylib.sha256
           if-no-files-found: error
 
+  verify-reused-artifact:
+    if: >-
+      always() &&
+      !cancelled() &&
+      !startsWith(github.ref, 'refs/tags/v') &&
+      needs.check.result == 'success' &&
+      needs.build.result == 'skipped' &&
+      needs.check.outputs.reuse_run_id != ''
+    needs: [check, build]
+    runs-on: ubuntu-26.04-arm
+    permissions:
+      actions: read
+    env:
+      VERSION: ${{ needs.check.outputs.version }}
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: quicksilver
+          path: release-artifacts
+          run-id: ${{ needs.check.outputs.reuse_run_id }}
+          github-token: ${{ github.token }}
+      - name: Verify reused artifact files and checksums
+        run: |
+          cd release-artifacts
+          expected="quicksilver-${VERSION}.jar"
+          test -f "$expected"
+          test "$(ls -1 quicksilver-*.jar | wc -l)" -eq 1
+          sha256sum -c SHA256SUMS
+          unzip -o -j "$expected" natives/libmcmsmetal.dylib -d extracted
+          expected_dylib_hash=$(awk '!/^#/ && NF {print $1}' libmcmsmetal.dylib.sha256)
+          actual_dylib_hash=$(sha256sum extracted/libmcmsmetal.dylib | awk '{print $1}')
+          test -n "$expected_dylib_hash"
+          test "$expected_dylib_hash" = "$actual_dylib_hash"
+          cat SHA256SUMS libmcmsmetal.dylib.sha256
+
   release:
-    if: startsWith(github.ref, 'refs/tags/v')
-    needs: build
+    if: >-
+      always() &&
+      !cancelled() &&
+      startsWith(github.ref, 'refs/tags/v') &&
+      github.repository == 'momoshamiko/quicksilver' &&
+      needs.check.result == 'success' &&
+      (needs.build.result == 'success' || (needs.build.result == 'skipped' && needs.check.outputs.reuse_run_id != ''))
+    needs: [check, build]
     runs-on: ubuntu-26.04-arm
     permissions:
       contents: write
+      actions: read
     env:
-      VERSION: ${{ needs.build.outputs.version }}
+      VERSION: ${{ needs.check.outputs.version }}
+      REUSE_RUN_ID: ${{ needs.check.outputs.reuse_run_id }}
     steps:
       - name: The tag must match build.gradle
         run: |
@@ -72,15 +250,44 @@ jobs:
             echo "tag $GITHUB_REF_NAME does not match version $VERSION in build.gradle" >&2
             exit 1
           fi
-      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+      - name: Download artifact from current build
+        if: needs.check.outputs.reuse_run_id == ''
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           name: quicksilver
+          path: release-artifacts
+      - name: Download verified artifact from prior push build
+        if: needs.check.outputs.reuse_run_id != ''
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: quicksilver
+          path: release-artifacts
+          run-id: ${{ needs.check.outputs.reuse_run_id }}
+          github-token: ${{ github.token }}
+      - name: Verify release artifact files and checksums
+        run: |
+          cd release-artifacts
+          expected="quicksilver-${VERSION}.jar"
+          test -f "$expected"
+          test "$(ls -1 quicksilver-*.jar | wc -l)" -eq 1
+          sha256sum -c SHA256SUMS
+          unzip -o -j "$expected" natives/libmcmsmetal.dylib -d extracted
+          expected_dylib_hash=$(awk '!/^#/ && NF {print $1}' libmcmsmetal.dylib.sha256)
+          actual_dylib_hash=$(sha256sum extracted/libmcmsmetal.dylib | awk '{print $1}')
+          test -n "$expected_dylib_hash"
+          test "$expected_dylib_hash" = "$actual_dylib_hash"
+          rm -rf extracted
       - name: Release
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          gh release create "$GITHUB_REF_NAME" quicksilver-*.jar SHA256SUMS libmcmsmetal.dylib.sha256 \
+          source_note="from commit $GITHUB_SHA"
+          if [ -n "$REUSE_RUN_ID" ]; then
+            source_note="from commit $GITHUB_SHA (reused artifact from push run $REUSE_RUN_ID)"
+          fi
+          cd release-artifacts
+          gh release create "$GITHUB_REF_NAME" "quicksilver-${VERSION}.jar" SHA256SUMS libmcmsmetal.dylib.sha256 \
             --repo "$GITHUB_REPOSITORY" \
             --verify-tag \
             --title "Quicksilver $VERSION" \
-            --notes "Built by this repository's GitHub Actions workflow (.github/workflows/build.yml) from commit $GITHUB_SHA."
+            --notes "Built by this repository's GitHub Actions workflow (.github/workflows/build.yml) ${source_note}."
