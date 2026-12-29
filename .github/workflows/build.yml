@@ -2,7 +2,7 @@ name: build
 
 on:
   push:
-    branches: ['main', 'mc-*', 'ci/*']
+    branches: ['main', 'mc-*']
     tags: ['v*']
   pull_request:
   workflow_dispatch:
@@ -89,9 +89,7 @@ jobs:
           runs = json.loads(raw).get("workflow_runs", [])
 
           def trusted_branch(branch: str) -> bool:
-              if mode == "tag":
-                  return branch == "main" or branch.startswith("mc-")
-              return branch == "main" or branch.startswith("mc-") or branch.startswith("ci/")
+              return branch == "main" or branch.startswith("mc-")
 
           chosen = ""
           for run in runs:
