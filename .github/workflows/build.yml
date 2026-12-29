@@ -11,7 +11,12 @@ permissions:
   contents: read
 
 concurrency:
-  group: quicksilver-${{ github.ref }}
+  # Keep each protected-branch push and release tag in its own concurrency group
+  # so rapid pushes on main / mc-* never supersede a pending intermediate commit.
+  group: >-
+    ${{ (startsWith(github.ref, 'refs/tags/v') || github.ref == 'refs/heads/main' || startsWith(github.ref, 'refs/heads/mc-'))
+    && format('quicksilver-{0}-{1}', github.ref, github.run_id)
+    || format('quicksilver-{0}', github.ref) }}
   cancel-in-progress: ${{ !startsWith(github.ref, 'refs/tags/v') && github.ref != 'refs/heads/main' && !startsWith(github.ref, 'refs/heads/mc-') }}
 
 jobs:
@@ -51,12 +56,12 @@ jobs:
           # does not pay for a second macOS build.
           #
           # Security boundary:
-          # - For v* tag releases, ONLY accept a completed, successful `push`
-          #   run of build.yml from the same repository on a trusted release
-          #   branch (main or mc-*) with an unexpired `quicksilver` artifact.
-          # - For workflow_dispatch, allow reusing any completed successful
-          #   same-repo `push` run of build.yml for the exact same commit SHA.
+          # - For v* tag releases and workflow_dispatch, ONLY accept a completed,
+          #   successful `push` run of build.yml from the same repository on a
+          #   trusted release branch (main or mc-*) with an unexpired
+          #   `quicksilver` artifact.
           # - Never reuse artifacts from pull_request, forks, tags, or manual runs.
+          # - Any transient GitHub API failure falls back to a fresh macOS build.
           if [ "$EVENT_NAME" = "push" ] && [[ "$REF" == refs/tags/v* ]]; then
             mode="tag"
           elif [ "$EVENT_NAME" = "workflow_dispatch" ]; then
@@ -78,43 +83,60 @@ jobs:
           sha = os.environ["SHA"]
           current_run_id = int(os.environ["CURRENT_RUN_ID"])
 
-          raw = subprocess.check_output(
-              [
-                  "gh",
-                  "api",
-                  f"repos/{repo}/actions/workflows/build.yml/runs?head_sha={sha}&event=push&status=completed&per_page=30",
-              ],
-              text=True,
-          )
-          runs = json.loads(raw).get("workflow_runs", [])
-
           def trusted_branch(branch: str) -> bool:
               return branch == "main" or branch.startswith("mc-")
 
           chosen = ""
-          for run in runs:
-              rid = int(run["id"])
-              if rid == current_run_id:
-                  continue
-              if run.get("conclusion") != "success":
-                  continue
-              if (run.get("head_repository") or {}).get("full_name") != repo:
-                  continue
-              branch = run.get("head_branch") or ""
-              if not trusted_branch(branch):
-                  continue
-              arts_raw = subprocess.check_output(
-                  ["gh", "api", f"repos/{repo}/actions/runs/{rid}/artifacts?per_page=20"],
+          try:
+              raw = subprocess.check_output(
+                  [
+                      "gh",
+                      "api",
+                      "--paginate",
+                      "--slurp",
+                      f"repos/{repo}/actions/workflows/build.yml/runs?head_sha={sha}&event=push&status=completed&per_page=100",
+                  ],
                   text=True,
               )
-              arts = json.loads(arts_raw).get("artifacts", [])
-              if any(a.get("name") == "quicksilver" and not a.get("expired") for a in arts):
-                  chosen = str(rid)
-                  print(
-                      f"Reusing unexpired quicksilver artifact from push run {rid} (branch={branch}, sha={sha[:12]})",
-                      file=sys.stderr,
+              pages = json.loads(raw)
+              runs = [run for page in pages for run in page.get("workflow_runs", [])]
+
+              for run in runs:
+                  rid = int(run["id"])
+                  if rid == current_run_id:
+                      continue
+                  if run.get("conclusion") != "success":
+                      continue
+                  if (run.get("head_repository") or {}).get("full_name") != repo:
+                      continue
+                  branch = run.get("head_branch") or ""
+                  if not trusted_branch(branch):
+                      continue
+                  arts_raw = subprocess.check_output(
+                      [
+                          "gh",
+                          "api",
+                          "--paginate",
+                          "--slurp",
+                          f"repos/{repo}/actions/runs/{rid}/artifacts?per_page=100",
+                      ],
+                      text=True,
                   )
-                  break
+                  art_pages = json.loads(arts_raw)
+                  arts = [a for page in art_pages for a in page.get("artifacts", [])]
+                  if any(a.get("name") == "quicksilver" and not a.get("expired") for a in arts):
+                      chosen = str(rid)
+                      print(
+                          f"Reusing unexpired quicksilver artifact from push run {rid} (branch={branch}, sha={sha[:12]})",
+                          file=sys.stderr,
+                      )
+                      break
+          except (subprocess.CalledProcessError, json.JSONDecodeError, OSError) as exc:
+              print(
+                  f"Artifact lookup failed ({exc}); falling back to a fresh macOS build.",
+                  file=sys.stderr,
+              )
+              chosen = ""
 
           if not chosen:
               print(f"No reusable push artifact found for sha={sha[:12]} (mode={mode}); running macOS build.", file=sys.stderr)
